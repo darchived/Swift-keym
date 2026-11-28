@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM v1.0.2-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM v1.0.3-fixed-crash • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -448,6 +448,18 @@ class ExampleRobolectricTest {
         assertFalse(ControlLayoutManager.isAiTeamFilterEnabled(context))
         ControlLayoutManager.setAiTeamFilterEnabled(context, true)
         assertTrue(ControlLayoutManager.isAiTeamFilterEnabled(context))
+
+        // FOV Circle 1 to 250 px clamping and visibility
+        ControlLayoutManager.setAiFovRadiusPx(context, 200f)
+        assertEquals(200f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 0.5f)
+        assertEquals(1.0f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 350f)
+        assertEquals(250.0f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
+        ControlLayoutManager.setAiFovCircleVisible(context, false)
+        assertFalse(ControlLayoutManager.isAiFovCircleVisible(context))
+        ControlLayoutManager.setAiFovCircleVisible(context, true)
+        assertTrue(ControlLayoutManager.isAiFovCircleVisible(context))
     }
 
     @Test
@@ -455,6 +467,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ControlLayoutManager.setAiAimStrength(context, 2.5f)
         ControlLayoutManager.setAiCrosshairGatePct(context, 0.22f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 40f)
         ControlLayoutManager.setAiTeamFilterEnabled(context, true)
         ControlLayoutManager.setAiOcrNamesEnabled(context, false)
         com.example.vision.AiVisionTerminalBus.clearLogs()

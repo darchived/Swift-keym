@@ -59,6 +59,15 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.3-fixed-crash",
+        tag = "Critical Hotfix",
+        items = listOf(
+            "Fixed Screen Capture 2–3s Crash (Android 14+): Eliminated illegal VirtualDisplay recreation on onCapturedContentResize by using virtualDisplay.resize() in place to obey Android 14 single-use MediaProjection requirements.",
+            "Zero-Padded Direct Image Buffer Copy: Added safe zero-padding buffer for ImageReader RGBA_8888 plane reading, eliminating 'Buffer not large enough for pixels' IllegalArgumentException on devices with row padding gaps.",
+            "Fail-Safe Resilient ML Kit OCR: Wrapped text recognition initialization and task callbacks with try-catch and failure listeners to prevent crashes on non-GMS devices, and eliminated premature in-flight bitmap recycling."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.2-fixed",
         tag = "Hotfix Release",
         items = listOf(

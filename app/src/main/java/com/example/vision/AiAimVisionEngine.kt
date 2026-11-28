@@ -122,15 +122,28 @@ class AiAimVisionAnalyzer(
 
     private val ocrLock = Any()
     @Volatile private var ocrInFlight = false
-    private val textRecognizer: TextRecognizer by lazy {
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var textRecognizer: TextRecognizer? = null
+    private var isOcrSupported = true
+
+    private fun getRecognizer(): TextRecognizer? {
+        if (!isOcrSupported) return null
+        if (textRecognizer == null) {
+            try {
+                textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            } catch (t: Throwable) {
+                isOcrSupported = false
+                AiVisionTerminalBus.appendLog("INFO: Offline nametag mode active.")
+            }
+        }
+        return textRecognizer
     }
 
     fun close() {
         try {
-            textRecognizer.close()
+            textRecognizer?.close()
         } catch (_: Throwable) {
         }
+        textRecognizer = null
     }
 
     fun processBitmap(bitmap: Bitmap) {
@@ -219,8 +232,9 @@ class AiAimVisionAnalyzer(
         val centerX = w * 0.5f
         val centerY = h * 0.5f
         val fovRadiusPx = ControlLayoutManager.getAiFovRadiusPx(context)
-        val captureScale = w.toFloat() / 1080f
-        val gateRadiusPx = fovRadiusPx * captureScale.coerceIn(0.5f, 2.5f)
+        val screenW = com.example.customcontrols.utils.ControlUtils.getScreenWidth(context).toFloat().coerceAtLeast(1f)
+        val captureScale = w.toFloat() / screenW
+        val gateRadiusPx = (fovRadiusPx * captureScale).coerceAtLeast(1f)
 
         var teammatesSkipped = 0
         var bestEnemy: CandidateBox? = null
@@ -273,8 +287,8 @@ class AiAimVisionAnalyzer(
             val status = when {
                 teammatesSkipped > 0 -> "SCANNING • Teammate Ignored ($teammatesSkipped)"
                 nearestOutOfRangeDist < Float.MAX_VALUE ->
-                    "STANDBY • Red Tag Outside Gate (${nearestOutOfRangeDist.roundToInt()}px > ${gateRadiusPx.roundToInt()}px)"
-                else -> "SCANNING • No Hostile Red Tag Near Crosshair"
+                    "STANDBY • Target Outside FOV Circle (${nearestOutOfRangeDist.roundToInt()}px > ${gateRadiusPx.roundToInt()}px)"
+                else -> "SCANNING • No Person Inside FOV Circle"
             }
             AiVisionTerminalBus.updateStatus(
                 status,
@@ -428,6 +442,9 @@ class AiAimVisionAnalyzer(
     }
 
     private fun runOcrOnTag(source: Bitmap, box: CandidateBox) {
+        val recognizer = getRecognizer() ?: return
+        if (source.isRecycled) return
+
         val cropLeft = (box.minX - 28).coerceAtLeast(0)
         val cropTop = (box.minY - 22).coerceAtLeast(0)
         val cropRight = (box.maxX + 64).coerceAtMost(source.width)
@@ -440,10 +457,9 @@ class AiAimVisionAnalyzer(
         try {
             val cropped = Bitmap.createBitmap(source, cropLeft, cropTop, cw, ch)
             val scaled = Bitmap.createScaledBitmap(cropped, cw * 2, ch * 2, true)
-            if (cropped != scaled) cropped.recycle()
 
             val image = InputImage.fromBitmap(scaled, 0)
-            textRecognizer.process(image)
+            recognizer.process(image)
                 .addOnSuccessListener { visionText ->
                     val raw = visionText.text
                         .replace("\n", " ")
@@ -453,8 +469,10 @@ class AiAimVisionAnalyzer(
                         lastRecognizedName = raw.take(22)
                     }
                 }
+                .addOnFailureListener {
+                    ocrInFlight = false
+                }
                 .addOnCompleteListener {
-                    scaled.recycle()
                     ocrInFlight = false
                 }
         } catch (_: Throwable) {

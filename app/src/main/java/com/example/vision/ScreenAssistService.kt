@@ -67,15 +67,19 @@ class ScreenAssistService : Service() {
 
         override fun onCapturedContentResize(width: Int, height: Int) {
             super.onCapturedContentResize(width, height)
-            if (width > 0 && height > 0) {
-                val aspect = width.toFloat() / height.toFloat()
-                val nextW = 960
-                val nextH = (nextW / aspect).roundToInt().coerceIn(360, 1080)
-                if (nextW != captureWidth || nextH != captureHeight) {
-                    captureWidth = nextW
-                    captureHeight = nextH
-                    recreateReaderSurface()
+            try {
+                if (width > 0 && height > 0) {
+                    val aspect = width.toFloat() / height.toFloat()
+                    val nextW = 960
+                    val nextH = (nextW / aspect).roundToInt().coerceIn(360, 1080)
+                    if (nextW != captureWidth || nextH != captureHeight) {
+                        captureWidth = nextW
+                        captureHeight = nextH
+                        virtualDisplay?.resize(captureWidth, captureHeight, screenDensityDpi)
+                    }
                 }
+            } catch (t: Throwable) {
+                AiVisionTerminalBus.appendLog("WARN: onCapturedContentResize safe ignore: ${t.message}")
             }
         }
     }
@@ -186,16 +190,33 @@ class ScreenAssistService : Service() {
         mediaProjection = projection
         projection.registerCallback(projectionCallback, handler)
 
-        createReaderAndVirtualDisplay(projection, handler)
-        AiVisionTerminalBus.setScreenVisionActive(true)
-        val str = ControlLayoutManager.getAiAimStrength(this)
-        AiVisionTerminalBus.appendLog(
-            "AI VISION ARMED (${captureWidth}x$captureHeight) • Strength=${if (str < 0.5f) "OFF" else String.format("%.1f", str)} • TeamFilter=${if (ControlLayoutManager.isAiTeamFilterEnabled(this)) "ON" else "OFF"}"
-        )
+        try {
+            createReaderAndVirtualDisplay(projection, handler)
+            AiVisionTerminalBus.setScreenVisionActive(true)
+            val str = ControlLayoutManager.getAiAimStrength(this)
+            AiVisionTerminalBus.appendLog(
+                "AI VISION ARMED (${captureWidth}x$captureHeight) • Strength=${if (str < 0.5f) "OFF" else String.format("%.1f", str)} • TeamFilter=${if (ControlLayoutManager.isAiTeamFilterEnabled(this)) "ON" else "OFF"}"
+            )
+        } catch (t: Throwable) {
+            AiVisionTerminalBus.appendLog("ERROR: VirtualDisplay setup failed: ${t.message}")
+            stopSelf()
+        }
+    }
+
+    private var safeByteBuffer: java.nio.ByteBuffer? = null
+
+    private fun getSafePaddedBuffer(capacity: Int): java.nio.ByteBuffer {
+        var buf = safeByteBuffer
+        if (buf == null || buf.capacity() < capacity) {
+            buf = java.nio.ByteBuffer.allocateDirect(capacity)
+            safeByteBuffer = buf
+        }
+        return buf
     }
 
     private fun createReaderAndVirtualDisplay(projection: MediaProjection, handler: Handler) {
-        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+        if (virtualDisplay != null) return
+        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 4)
         reader.setOnImageAvailableListener({ r ->
             val image = try {
                 r.acquireLatestImage()
@@ -212,6 +233,7 @@ class ScreenAssistService : Service() {
                     val rowStride = plane.rowStride
                     val rowPadding = rowStride - pixelStride * captureWidth
                     val bmpWidth = captureWidth + (rowPadding / pixelStride.coerceAtLeast(1))
+                    val neededBytes = bmpWidth * captureHeight * 4
 
                     var bmp = reusableBitmap
                     if (bmp == null || bmp.width != bmpWidth || bmp.height != captureHeight || bmp.isRecycled) {
@@ -219,7 +241,21 @@ class ScreenAssistService : Service() {
                         bmp = Bitmap.createBitmap(bmpWidth, captureHeight, Bitmap.Config.ARGB_8888)
                         reusableBitmap = bmp
                     }
-                    bmp.copyPixelsFromBuffer(buffer)
+
+                    buffer.rewind()
+                    if (buffer.remaining() >= neededBytes) {
+                        bmp.copyPixelsFromBuffer(buffer)
+                    } else {
+                        val safeBuf = getSafePaddedBuffer(neededBytes)
+                        safeBuf.clear()
+                        safeBuf.put(buffer)
+                        while (safeBuf.hasRemaining()) {
+                            safeBuf.put(0.toByte())
+                        }
+                        safeBuf.rewind()
+                        bmp.copyPixelsFromBuffer(safeBuf)
+                    }
+
                     val cropped = if (bmpWidth == captureWidth) {
                         bmp
                     } else {
@@ -232,7 +268,10 @@ class ScreenAssistService : Service() {
                 }
             } catch (_: Throwable) {
             } finally {
-                image.close()
+                try {
+                    image.close()
+                } catch (_: Throwable) {
+                }
             }
         }, handler)
         imageReader = reader
@@ -250,14 +289,11 @@ class ScreenAssistService : Service() {
     }
 
     private fun recreateReaderSurface() {
-        val proj = mediaProjection ?: return
-        val handler = captureHandler ?: return
+        val vd = virtualDisplay ?: return
         try {
-            virtualDisplay?.release()
-            imageReader?.close()
+            vd.resize(captureWidth, captureHeight, screenDensityDpi)
         } catch (_: Throwable) {
         }
-        createReaderAndVirtualDisplay(proj, handler)
     }
 
     private fun teardownCapture() {

@@ -858,10 +858,10 @@ class FloatingSettingsDrawerView(
 
         addFloatSliderRow(
             list,
-            label = "FOV Circle Radius",
-            min = 10f,
+            label = "FOV Circle Radius (1–250px)",
+            min = 1f,
             max = 250f,
-            step = 5f,
+            step = 1f,
             initial = ControlLayoutManager.getAiFovRadiusPx(context),
             sp = sp,
             format = "%.0f px"

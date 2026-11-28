@@ -113,6 +113,8 @@ fun AiAimAssistCard(
 
     var strength by remember { mutableFloatStateOf(ControlLayoutManager.getAiAimStrength(context)) }
     var gatePct by remember { mutableFloatStateOf(ControlLayoutManager.getAiCrosshairGatePct(context)) }
+    var fovRadiusPx by remember { mutableFloatStateOf(ControlLayoutManager.getAiFovRadiusPx(context)) }
+    var fovCircleVisible by remember { mutableStateOf(ControlLayoutManager.isAiFovCircleVisible(context)) }
     var teamFilterEnabled by remember { mutableStateOf(ControlLayoutManager.isAiTeamFilterEnabled(context)) }
     var ocrNamesEnabled by remember { mutableStateOf(ControlLayoutManager.isAiOcrNamesEnabled(context)) }
 
@@ -343,32 +345,33 @@ fun AiAimAssistCard(
                 )
             )
 
-            // Crosshair Proximity Gate Slider
+            // Aim Assist FOV Circle Radius Slider (1 to 250 px)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Crosshair Activation Gate",
+                    text = "Aim Assist FOV Radius",
                     style = MaterialTheme.typography.titleMedium,
                     color = PureWhite
                 )
                 Text(
-                    text = "${(gatePct * 100f).roundToInt()}% screen",
+                    text = "${fovRadiusPx.roundToInt()} px (1–250)",
                     style = MaterialTheme.typography.labelMedium,
                     color = PureWhite
                 )
             }
             Slider(
-                value = gatePct,
+                value = fovRadiusPx,
                 onValueChange = { next ->
-                    gatePct = next
-                    ControlLayoutManager.setAiCrosshairGatePct(context, next)
+                    fovRadiusPx = next
+                    ControlLayoutManager.setAiFovRadiusPx(context, next)
+                    onSyncOverlay()
                 },
-                valueRange = 0.10f..0.40f,
-                steps = 14,
-                modifier = Modifier.testTag("ai_gate_slider"),
+                valueRange = 1f..250f,
+                steps = 249,
+                modifier = Modifier.testTag("ai_fov_slider"),
                 colors = SliderDefaults.colors(
                     thumbColor = PureWhite,
                     activeTrackColor = PureWhite,
@@ -376,10 +379,45 @@ fun AiAimAssistCard(
                 )
             )
             Text(
-                text = "Only steers when your crosshair is already near an enemy red nametag (outside this radius = 0 steer).",
+                text = "Only persons/targets strictly INSIDE this FOV circle (1 to 250px) are detectable. Anything outside is ignored.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MutedGrey
             )
+
+            // Show / Hide FOV Circle Overlay Switch
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Show FOV Circle Overlay",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite
+                    )
+                    Text(
+                        text = "Displays the visible white FOV circle on screen",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MutedGrey
+                    )
+                }
+                Switch(
+                    checked = fovCircleVisible,
+                    onCheckedChange = { checked ->
+                        fovCircleVisible = checked
+                        ControlLayoutManager.setAiFovCircleVisible(context, checked)
+                        onSyncOverlay()
+                    },
+                    modifier = Modifier.testTag("ai_fov_visible_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = BgDarkGrey,
+                        checkedTrackColor = PureWhite,
+                        uncheckedThumbColor = MutedGrey,
+                        uncheckedTrackColor = BgDarkGrey
+                    )
+                )
+            }
 
             // Teammate Guide Filter Switch
             Row(

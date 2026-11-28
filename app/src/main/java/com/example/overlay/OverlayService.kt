@@ -719,11 +719,17 @@ class OverlayService : Service() {
     private fun syncFovCircleFromPrefs() {
         val view = fovCircleView ?: return
         val params = fovCircleParams ?: return
-        val aiStrength = ControlLayoutManager.getAiAimStrength(this)
         val fovVisible = ControlLayoutManager.isAiFovCircleVisible(this)
-        val enabled = aiStrength >= 0.5f && fovVisible && !isHudHidden
+        val enabled = fovVisible && !isHudHidden
         view.visibility = if (enabled) View.VISIBLE else View.GONE
         params.flags = BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (enabled) {
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.height = WindowManager.LayoutParams.MATCH_PARENT
+        } else {
+            params.width = 0
+            params.height = 0
+        }
         if (view.isAttachedToWindow) {
             try {
                 windowManager.updateViewLayout(view, params)
