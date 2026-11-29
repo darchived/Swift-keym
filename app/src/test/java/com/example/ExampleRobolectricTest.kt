@@ -583,4 +583,67 @@ class ExampleRobolectricTest {
         com.example.input.InputBridge.setVirtualMouseActive(false)
         assertFalse(com.example.input.InputBridge.isVirtualMouseActive)
     }
+
+    @Test
+    fun `ai vision tracks humanoid silhouette in multi-tone scene with bright wall dark gun and white reticle`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setAiAimEnabled(context, true)
+        ControlLayoutManager.setAiAimStrength(context, 5.0f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 120f)
+        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
+        com.example.vision.AiVisionTerminalBus.clearLogs()
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
+
+        val w = 320
+        val h = 180
+        val scene = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            val rowColor = when {
+                y < 65 -> android.graphics.Color.rgb(185, 185, 185) // Bright overhead wall
+                y < 126 -> android.graphics.Color.rgb(118, 118, 118) // Mid corridor lane
+                else -> android.graphics.Color.rgb(22, 22, 22) // Dark player gun/optic on bottom
+            }
+            for (x in 0 until w) {
+                scene.setPixel(x, y, rowColor)
+            }
+        }
+        // Draw centered pure-white reticle at (160, 90)
+        for (d in -5..5) {
+            scene.setPixel(160 + d, 90, android.graphics.Color.WHITE)
+            scene.setPixel(160, 90 + d, android.graphics.Color.WHITE)
+        }
+        // Draw humanoid target dummy right of center inside FOV at x=182..196, y=68..112
+        for (y in 68 until 112) {
+            for (x in 182 until 196) {
+                scene.setPixel(x, y, android.graphics.Color.rgb(42, 42, 42))
+            }
+        }
+
+        var steeredDx = 0f
+        var steerHits = 0
+        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
+            steeredDx += dx
+            steerHits++
+        }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+        analyzer.processBitmap(scene)
+        scene.recycle()
+
+        assertTrue("Expected real tracking in multi-tone scene (dx=$steeredDx)", steerHits == 1 && steeredDx > 1.0f)
+        assertTrue(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isTracking == true)
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
+    }
+
+    @Test
+    fun `virtual trackpad saved coordinates and tap-to-click preference persist cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setVirtualMousePadPos(context, 420, 310)
+        assertEquals(420, ControlLayoutManager.getVirtualMousePadPosX(context, 0))
+        assertEquals(310, ControlLayoutManager.getVirtualMousePadPosY(context, 0))
+
+        ControlLayoutManager.setVirtualMousePadTapClickEnabled(context, false)
+        assertFalse(ControlLayoutManager.isVirtualMousePadTapClickEnabled(context))
+        ControlLayoutManager.setVirtualMousePadTapClickEnabled(context, true)
+        assertTrue(ControlLayoutManager.isVirtualMousePadTapClickEnabled(context))
+    }
 }

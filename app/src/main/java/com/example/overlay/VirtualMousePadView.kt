@@ -6,16 +6,24 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowManager
 import com.example.customcontrols.ControlLayoutManager
+import com.example.customcontrols.utils.ControlUtils
 import com.example.input.InputBridge
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.sign
 
+/**
+ * Always-visible movable floating Virtual Trackpad window when toggled ON.
+ * - Top header strip (or whole pad in Edit Mode) repositions and saves X/Y coordinates.
+ * - Main pad surface drives crisp relative cursor movement with 3px touch slop & zero deadzone stall.
+ * - Optional short tap (< 240ms) dispatches a clean left mouse click when Tap-to-Click is enabled.
+ */
 @SuppressLint("ViewConstructor")
 class VirtualMousePadView(
     context: Context,
@@ -33,7 +41,14 @@ class VirtualMousePadView(
     private var lastY = 0f
     private var currentX = 0f
     private var currentY = 0f
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var startWindowX = 0
+    private var startWindowY = 0
+    private var downTimeMs = 0L
+
     private var isDragging = false
+    private var isRepositioning = false
 
     private var filteredX = 0f
     private var filteredY = 0f
@@ -41,69 +56,98 @@ class VirtualMousePadView(
     private var prevSampleDy = 0f
     private var hasPrevSample = false
 
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val touchSlopPx = 3f
+    private val headerHeightPx = ControlUtils.dpToPx(context, 24f)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val bgPaint = Paint().apply {
-        color = Color.parseColor("#881E1E1E")
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#8C1E1E1E")
         style = Paint.Style.FILL
-        isAntiAlias = true
     }
 
-    private val borderPaint = Paint().apply {
+    private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#AA141414")
+        style = Paint.Style.FILL
+    }
+
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#88FFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = ControlUtils.dpToPx(context, 1.5f)
+    }
+
+    private val activeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CC69F0AE")
+        style = Paint.Style.STROKE
+        strokeWidth = ControlUtils.dpToPx(context, 2f)
+    }
+
+    private val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#EEFFFFFF")
+        textSize = ControlUtils.dpToPx(context, 10f)
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
+    private val crosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#66FFFFFF")
         style = Paint.Style.STROKE
-        strokeWidth = 3f
-        isAntiAlias = true
+        strokeWidth = ControlUtils.dpToPx(context, 1.2f)
     }
 
-    private val textPaint = Paint().apply {
-        color = Color.WHITE
-        textSize = 28f
-        isAntiAlias = true
-        textAlign = Paint.Align.CENTER
-    }
-
-    private val crosshairPaint = Paint().apply {
-        color = Color.parseColor("#AAFFFFFF")
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-        isAntiAlias = true
-    }
-
-    private val touchPaint = Paint().apply {
-        color = Color.parseColor("#6600E5FF")
+    private val touchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#7700E5FF")
         style = Paint.Style.FILL
-        isAntiAlias = true
+    }
+
+    private val touchRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CCFFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = ControlUtils.dpToPx(context, 1.4f)
     }
 
     private val rectF = RectF()
+    private val headerRectF = RectF()
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
-        elevation = 4f
+        elevation = ControlUtils.dpToPx(context, 6f)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        // Completely invisible in Play Mode so no box or label blocks gameplay or lingers
-        if (!isEditMode) return
-
         val w = width.toFloat()
         val h = height.toFloat()
+        if (w <= 4f || h <= 4f) return
 
-        rectF.set(4f, 4f, w - 4f, h - 4f)
-        canvas.drawRoundRect(rectF, 16f, 16f, bgPaint)
-        canvas.drawRoundRect(rectF, 16f, 16f, borderPaint)
+        val corner = ControlUtils.dpToPx(context, 12f)
+        rectF.set(2f, 2f, w - 2f, h - 2f)
+        canvas.drawRoundRect(rectF, corner, corner, bgPaint)
 
-        canvas.drawText("VIRTUAL MOUSE PAD", w / 2f, 36f, textPaint)
+        // Slim draggable top handle bar
+        headerRectF.set(2f, 2f, w - 2f, headerHeightPx.coerceAtMost(h * 0.4f))
+        canvas.save()
+        canvas.clipRect(headerRectF)
+        canvas.drawRoundRect(rectF, corner, corner, headerPaint)
+        canvas.restore()
 
-        val cx = w / 2f
-        val cy = h / 2f + 10f
-        canvas.drawLine(cx - 20f, cy, cx + 20f, cy, crosshairPaint)
-        canvas.drawLine(cx, cy - 20f, cx, cy + 20f, crosshairPaint)
+        val label = if (isEditMode) "⋮⋮ MOVE TRACKPAD" else "⋮⋮ TRACKPAD"
+        val baselineY = headerRectF.centerY() - ((headerTextPaint.descent() + headerTextPaint.ascent()) * 0.5f)
+        canvas.drawText(label, w * 0.5f, baselineY, headerTextPaint)
 
-        if (isDragging) {
-            canvas.drawCircle(currentX, currentY, 28f, touchPaint)
+        canvas.drawRoundRect(rectF, corner, corner, if (isDragging || isRepositioning) activeBorderPaint else borderPaint)
+
+        // Subtle center reticle inside trackpad body
+        val cx = w * 0.5f
+        val cy = headerRectF.bottom + (h - headerRectF.bottom) * 0.5f
+        val arm = ControlUtils.dpToPx(context, 10f)
+        canvas.drawLine(cx - arm, cy, cx + arm, cy, crosshairPaint)
+        canvas.drawLine(cx, cy - arm, cx, cy + arm, crosshairPaint)
+
+        if (isDragging && !isRepositioning) {
+            val r = ControlUtils.dpToPx(context, 14f)
+            canvas.drawCircle(currentX, currentY, r, touchPaint)
+            canvas.drawCircle(currentX, currentY, r, touchRingPaint)
         }
     }
 
@@ -127,6 +171,13 @@ class VirtualMousePadView(
                     lastY = py
                     currentX = px
                     currentY = py
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startWindowX = windowParams.x
+                    startWindowY = windowParams.y
+                    downTimeMs = SystemClock.uptimeMillis()
+
+                    isRepositioning = isEditMode || py <= headerHeightPx
                     isDragging = false
                     filteredX = 0f
                     filteredY = 0f
@@ -146,6 +197,29 @@ class VirtualMousePadView(
                 }
                 if (idx < 0) return true
 
+                if (isRepositioning) {
+                    val moveRawX = event.rawX - downRawX
+                    val moveRawY = event.rawY - downRawY
+                    if (!isDragging && hypot(moveRawX.toDouble(), moveRawY.toDouble()) >= touchSlopPx) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        val screenW = ControlLayoutManager.getRealScreenWidth(context)
+                        val screenH = ControlLayoutManager.getRealScreenHeight(context)
+                        val maxX = (screenW - width).coerceAtLeast(0)
+                        val maxY = (screenH - height).coerceAtLeast(0)
+                        windowParams.x = (startWindowX + moveRawX.toInt()).coerceIn(0, maxX)
+                        windowParams.y = (startWindowY + moveRawY.toInt()).coerceIn(0, maxY)
+                        if (isAttachedToWindow) {
+                            try {
+                                windowManager.updateViewLayout(this, windowParams)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                    return true
+                }
+
                 val currX = event.getX(idx)
                 val currY = event.getY(idx)
                 currentX = currX
@@ -153,7 +227,7 @@ class VirtualMousePadView(
 
                 if (!isDragging) {
                     val dist = hypot((currX - downX).toDouble(), (currY - downY).toDouble())
-                    if (dist < touchSlop) return true
+                    if (dist < touchSlopPx) return true
                     isDragging = true
                     lastX = currX
                     lastY = currY
@@ -167,23 +241,31 @@ class VirtualMousePadView(
                 lastY = currY
 
                 if (rawDx != 0f || rawDy != 0f) {
-                    val alpha = (1.0f - smoothing * 0.78f).coerceIn(0.15f, 1.0f)
-                    filteredX = filteredX + alpha * (rawDx - filteredX)
-                    filteredY = filteredY + alpha * (rawDy - filteredY)
+                    val rawSpeed = hypot(rawDx.toDouble(), rawDy.toDouble()).toFloat()
+                    // Mild acceleration ONLY on quick swipes; slow micro-drags stay linear and crisp
+                    val boost = if (rawSpeed > 12f) {
+                        1.0f + ((rawSpeed - 12f) / 28f).coerceIn(0f, 0.45f)
+                    } else {
+                        1.0f
+                    }
 
-                    val curveX = sign(filteredX) * filteredX * filteredX * 0.08f + filteredX
-                    val curveY = sign(filteredY) * filteredY * filteredY * 0.08f + filteredY
+                    val targetDx = rawDx * boost
+                    val targetDy = rawDy * boost
 
-                    val scaledX = curveX * sensX
-                    val scaledY = curveY * sensY
+                    val alpha = (1.0f - smoothing * 0.65f).coerceIn(0.25f, 1.0f)
+                    filteredX = if (smoothing <= 0.02f) targetDx else filteredX + alpha * (targetDx - filteredX)
+                    filteredY = if (smoothing <= 0.02f) targetDy else filteredY + alpha * (targetDy - filteredY)
 
-                    val moveX = if (hasPrevSample) prevSampleDx * 0.35f + scaledX * 0.65f else scaledX
-                    val moveY = if (hasPrevSample) prevSampleDy * 0.35f + scaledY * 0.65f else scaledY
+                    val scaledX = filteredX * sensX
+                    val scaledY = filteredY * sensY
+
+                    val moveX = if (hasPrevSample && smoothing > 0.02f) prevSampleDx * 0.25f + scaledX * 0.75f else scaledX
+                    val moveY = if (hasPrevSample && smoothing > 0.02f) prevSampleDy * 0.25f + scaledY * 0.75f else scaledY
                     prevSampleDx = scaledX
                     prevSampleDy = scaledY
                     hasPrevSample = true
 
-                    if (abs(moveX) > 0.05f || abs(moveY) > 0.05f) {
+                    if (abs(moveX) > 0.015f || abs(moveY) > 0.015f) {
                         val sink = onMoveDelta
                         if (sink != null) {
                             sink.invoke(moveX, moveY)
@@ -191,16 +273,39 @@ class VirtualMousePadView(
                             InputBridge.sendMouseMove(moveX, moveY)
                         }
                     }
-                    if (isEditMode) invalidate()
+                    invalidate()
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
                 val idx = event.actionIndex
-                if (event.getPointerId(idx) == activePointerId || event.actionMasked != MotionEvent.ACTION_POINTER_UP) {
+                val liftedOwningPointer =
+                    event.getPointerId(idx) == activePointerId || event.actionMasked != MotionEvent.ACTION_POINTER_UP
+                if (liftedOwningPointer) {
+                    val wasDrag = isDragging
+                    val wasReposition = isRepositioning
+                    val elapsed = SystemClock.uptimeMillis() - downTimeMs
+
+                    if (wasReposition && wasDrag) {
+                        ControlLayoutManager.setVirtualMousePadPos(context, windowParams.x, windowParams.y)
+                    } else if (
+                        event.actionMasked != MotionEvent.ACTION_CANCEL &&
+                        !wasDrag &&
+                        !wasReposition &&
+                        !isEditMode &&
+                        elapsed <= 240L &&
+                        ControlLayoutManager.isVirtualMousePadTapClickEnabled(context)
+                    ) {
+                        InputBridge.sendMouseButton(MotionEvent.BUTTON_PRIMARY, true)
+                        mainHandler.postDelayed({
+                            InputBridge.sendMouseButton(MotionEvent.BUTTON_PRIMARY, false)
+                        }, 28L)
+                    }
+
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     isDragging = false
+                    isRepositioning = false
                     filteredX = 0f
                     filteredY = 0f
                     prevSampleDx = 0f

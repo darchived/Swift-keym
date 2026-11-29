@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import com.example.customcontrols.ControlLayoutManager
-import com.example.customcontrols.utils.ControlUtils
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseDetector
@@ -21,6 +20,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 data class AiTargetTelemetry(
     val targetLabel: String,
@@ -108,13 +108,16 @@ object AiVisionTerminalBus {
  * Real-time FOV-Circle AI Person Detection & Aim Assist Engine:
  * - Gated strictly on Screen Projection service grant + Aim Assist ON/OFF toggle.
  * - Operates EXCLUSIVELY inside the user's configured FOV Circle (1..250 px). Anything outside
- *   the FOV circle is completely undetectable.
- * - Combines bundled on-device ML Kit Pose Detection (human skeleton / torso / head landmarks)
- *   with a 30fps Computer Vision FOV foreground silhouette & contrast cluster detector so
- *   players/dummies without colored nametags are detected and tracked smoothly.
- * - Excludes teammates via Warzone/FPS squad guide colors when Ignore Teammates is ON.
- * - Steers the crosshair smoothly toward the person inside the FOV circle with strength
- *   0.5 (Low) -> 1.0 (Med) -> 5.0 (High / Max).
+ *   the FOV circle is ignored.
+ * - Uses orientation-matched WindowManager bounds for exact 1:1 FOV circle coordinate mapping,
+ *   masks out our own white crosshair & FOV circle stroke, and fuses:
+ *   1) Per-row adaptive background subtraction (cancels multi-tone walls/floors/gun lighting),
+ *   2) Horizontal flank contrast + edge saliency (detects both dark & bright humanoids/dummies),
+ *   3) Frame-to-frame motion saliency when camera is steady,
+ *   4) Hostile red/orange accent cues, and
+ *   5) Bundled on-device ML Kit Pose human skeleton landmarks.
+ * - Filters out teammates via squad guide colors when Ignore Teammates is ON.
+ * - Steers the crosshair smoothly toward the upper-chest/head of the person inside FOV.
  */
 class AiAimVisionAnalyzer(
     private val context: Context,
@@ -129,16 +132,15 @@ class AiAimVisionAnalyzer(
         var pixelCount: Int,
         var sumX: Long,
         var sumY: Long,
-        var redAccentCount: Int
+        var redAccentCount: Int,
+        var edgeHits: Int,
+        var motionHits: Int
     ) {
         val width: Int get() = maxX - minX + 1
         val height: Int get() = maxY - minY + 1
         val centroidX: Float get() = sumX.toFloat() / max(1, pixelCount).toFloat()
         val aimPointY: Float
-            get() {
-                // Target upper chest / head region of a standing or crouched person
-                return minY + (height * 0.28f)
-            }
+            get() = minY + (height * 0.28f)
     }
 
     private data class CachedPoseTarget(
@@ -149,6 +151,12 @@ class AiAimVisionAnalyzer(
     )
 
     private var pixelBuffer = IntArray(0)
+    private var lumaBuffer = IntArray(0)
+    private var prevFovLuma = IntArray(0)
+    private var prevFovBoxW = 0
+    private var prevFovBoxH = 0
+    private var hasPrevFov = false
+
     private var lastFrameProcessMs = 0L
     private var lastPoseRequestMs = 0L
     private var lastLogEmitMs = 0L
@@ -183,6 +191,7 @@ class AiAimVisionAnalyzer(
         }
         poseDetector = null
         latestPoseTarget = null
+        hasPrevFov = false
     }
 
     fun processBitmap(bitmap: Bitmap) {
@@ -198,6 +207,7 @@ class AiAimVisionAnalyzer(
 
         if (!ControlLayoutManager.isAiAimEnabled(context)) {
             latestPoseTarget = null
+            hasPrevFov = false
             AiVisionTerminalBus.updateStatus(
                 "ONLINE • AIM ASSIST OFF (Enable toggle to track)",
                 false,
@@ -223,6 +233,7 @@ class AiAimVisionAnalyzer(
         val needed = w * h
         if (pixelBuffer.size != needed) {
             pixelBuffer = IntArray(needed)
+            lumaBuffer = IntArray(needed)
         }
         bitmap.getPixels(pixelBuffer, 0, w, 0, 0, w, h)
 
@@ -230,10 +241,19 @@ class AiAimVisionAnalyzer(
         val teamFilterEnabled = ControlLayoutManager.isAiTeamFilterEnabled(context)
         val fovRadiusDpOrPx = ControlLayoutManager.getAiFovRadiusPx(context)
 
-        val screenW = ControlUtils.getScreenWidth(context).toFloat().coerceAtLeast(1f)
-        val captureScale = (w.toFloat() / screenW).coerceAtLeast(0.15f)
-        val fovRadiusScaled = (fovRadiusDpOrPx * captureScale).coerceIn(3f, min(w, h) * 0.48f)
-        val fovRadiusSq = fovRadiusScaled * fovRadiusScaled
+        // Match real WindowManager display span orientation to captured frame orientation
+        val realW = ControlLayoutManager.getRealScreenWidth(context)
+        val realH = ControlLayoutManager.getRealScreenHeight(context)
+        val displayMajor = max(realW, realH).toFloat().coerceAtLeast(1f)
+        val displayMinor = min(realW, realH).toFloat().coerceAtLeast(1f)
+        val effectiveDisplaySpan = if (w >= h) displayMajor else displayMinor
+        val captureScale = (max(w, h).toFloat() / effectiveDisplaySpan).coerceIn(0.20f, 1.0f)
+
+        val fovRadiusScaled = (fovRadiusDpOrPx * captureScale).coerceIn(4f, min(w, h) * 0.48f)
+        val innerScanRadius = (fovRadiusScaled * 0.92f).coerceAtLeast(3f)
+        val innerScanRadiusSq = innerScanRadius * innerScanRadius
+        val outerRingInnerSq = (fovRadiusScaled * 0.72f) * (fovRadiusScaled * 0.72f)
+        val outerRingOuterSq = (fovRadiusScaled * 0.91f) * (fovRadiusScaled * 0.91f)
 
         val centerX = w * 0.5f
         val centerY = h * 0.5f
@@ -244,47 +264,133 @@ class AiAimVisionAnalyzer(
             runPoseOnFovCrop(bitmap, centerX, centerY, fovRadiusScaled, teamFilterEnabled)
         }
 
-        // 2. Estimate background RGB along the outer ring of the FOV Circle (78%..100% of radius)
-        var bgR = 0L
-        var bgG = 0L
-        var bgB = 0L
-        var bgSamples = 0
         val scanR = fovRadiusScaled.toInt().coerceAtLeast(4)
-        val minX = (centerX - scanR).toInt().coerceAtLeast(0)
-        val maxX = (centerX + scanR).toInt().coerceAtMost(w - 1)
-        val minY = (centerY - scanR).toInt().coerceAtLeast(0)
-        val maxY = (centerY + scanR).toInt().coerceAtMost(h - 1)
-        val innerRingSq = (fovRadiusScaled * 0.78f) * (fovRadiusScaled * 0.78f)
+        val minX = (centerX - scanR).toInt().coerceAtLeast(1)
+        val maxX = (centerX + scanR).toInt().coerceAtMost(w - 2)
+        val minY = (centerY - scanR).toInt().coerceAtLeast(1)
+        val maxY = (centerY + scanR).toInt().coerceAtMost(h - 2)
 
-        val step = if (scanR > 60) 2 else 1
+        val boxW = (maxX - minX + 1).coerceAtLeast(1)
+        val boxH = (maxY - minY + 1).coerceAtLeast(1)
+
+        // Compute fast integer luma only inside the FOV bounding box + flanking margin
+        val lumaMinX = (minX - 12).coerceAtLeast(0)
+        val lumaMaxX = (maxX + 12).coerceAtMost(w - 1)
+        for (yy in minY..maxY) {
+            val rowOff = yy * w
+            for (xx in lumaMinX..lumaMaxX) {
+                val px = pixelBuffer[rowOff + xx]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                lumaBuffer[rowOff + xx] = (r * 30 + g * 59 + b * 11) / 100
+            }
+        }
+
+        // Check outer-ring frame motion stability to enable steady-camera motion saliency
+        var outerMotionSum = 0L
+        var outerMotionSamples = 0
+        val motionValid = hasPrevFov && prevFovBoxW == boxW && prevFovBoxH == boxH
+        if (motionValid) {
+            var y = minY
+            while (y <= maxY) {
+                val dy = y - centerY
+                val dySq = dy * dy
+                val rowOff = y * w
+                val prevOff = (y - minY) * boxW
+                var x = minX
+                while (x <= maxX) {
+                    val dx = x - centerX
+                    val distSq = dx * dx + dySq
+                    if (distSq in outerRingInnerSq..outerRingOuterSq) {
+                        val diff = abs(lumaBuffer[rowOff + x] - prevFovLuma[prevOff + (x - minX)])
+                        outerMotionSum += diff
+                        outerMotionSamples++
+                    }
+                    x += 2
+                }
+                y += 2
+            }
+        }
+        val outerMotionAvg = if (outerMotionSamples > 0) outerMotionSum.toFloat() / outerMotionSamples else 99f
+        val cameraSteady = motionValid && outerMotionAvg < 11.5f
+
+        // Compute global fallback outer-arc baseline RGB
+        var globalBgR = 0L
+        var globalBgG = 0L
+        var globalBgB = 0L
+        var globalBgCount = 0
+        val step = if (scanR > 72) 2 else 1
+
+        // Precompute per-row horizontal edge/flank background inside FOV so bright walls above & dark floors/guns below stay isolated!
+        val rowBgR = IntArray(boxH)
+        val rowBgG = IntArray(boxH)
+        val rowBgB = IntArray(boxH)
+        val rowBgLuma = IntArray(boxH)
+        val rowHasBg = BooleanArray(boxH)
+
         var y = minY
         while (y <= maxY) {
             val dy = y - centerY
             val dySq = dy * dy
-            val rowOffset = y * w
+            val rowOff = y * w
+            val rowIdx = y - minY
+
+            var rSum = 0L
+            var gSum = 0L
+            var bSum = 0L
+            var lSum = 0L
+            var cnt = 0
+
+            val chordHalf = sqrt(max(0f, fovRadiusScaled * fovRadiusScaled - dySq))
+            val innerChord = chordHalf * 0.68f
+            val outerChord = chordHalf * 0.91f
+
             var x = minX
             while (x <= maxX) {
-                val dx = x - centerX
-                val distSq = dx * dx + dySq
-                if (distSq in innerRingSq..fovRadiusSq) {
-                    val px = pixelBuffer[rowOffset + x]
-                    bgR += (px shr 16) and 0xFF
-                    bgG += (px shr 8) and 0xFF
-                    bgB += px and 0xFF
-                    bgSamples++
+                val absDx = abs(x - centerX)
+                if (absDx in innerChord..outerChord) {
+                    val px = pixelBuffer[rowOff + x]
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    // Exclude pure bright white HUD ring pixels from background average
+                    if (!(r > 235 && g > 235 && b > 235)) {
+                        rSum += r
+                        gSum += g
+                        bSum += b
+                        lSum += lumaBuffer[rowOff + x]
+                        cnt++
+                    }
                 }
                 x += step
             }
-            y += step
+
+            if (cnt >= 2) {
+                rowBgR[rowIdx] = (rSum / cnt).toInt()
+                rowBgG[rowIdx] = (gSum / cnt).toInt()
+                rowBgB[rowIdx] = (bSum / cnt).toInt()
+                rowBgLuma[rowIdx] = (lSum / cnt).toInt()
+                rowHasBg[rowIdx] = true
+
+                globalBgR += rSum
+                globalBgG += gSum
+                globalBgB += bSum
+                globalBgCount += cnt
+            }
+            y++
         }
 
-        val meanBgR = if (bgSamples > 0) (bgR / bgSamples).toInt() else 30
-        val meanBgG = if (bgSamples > 0) (bgG / bgSamples).toInt() else 30
-        val meanBgB = if (bgSamples > 0) (bgB / bgSamples).toInt() else 30
+        val fallbackR = if (globalBgCount > 0) (globalBgR / globalBgCount).toInt() else 75
+        val fallbackG = if (globalBgCount > 0) (globalBgG / globalBgCount).toInt() else 75
+        val fallbackB = if (globalBgCount > 0) (globalBgB / globalBgCount).toInt() else 75
+        val fallbackLuma = (fallbackR * 30 + fallbackG * 59 + fallbackB * 11) / 100
 
-        // 3. Scan strictly INSIDE the FOV circle for foreground person silhouettes / targets
-        val candidates = ArrayList<CandidateCluster>(16)
-        val centerReticleIgnoreSq = (3.5f * captureScale).let { it * it }
+        // Center HUD reticle ignore radius for neutral bright-white crosshair pixels ONLY
+        val reticleMaskRadiusSq = max(3.5f, 10f * captureScale).let { it * it }
+        val flankOffset = max(4, (fovRadiusScaled * 0.28f).roundToInt()).coerceAtMost(11)
+
+        val candidates = ArrayList<CandidateCluster>(24)
         var foregroundCount = 0
         var insideSampleCount = 0
 
@@ -292,77 +398,143 @@ class AiAimVisionAnalyzer(
         while (y <= maxY) {
             val dy = y - centerY
             val dySq = dy * dy
-            val rowOffset = y * w
+            val rowOff = y * w
+            val rowIdx = y - minY
+            val prevOff = rowIdx * boxW
+
+            val bgR = if (rowHasBg[rowIdx]) rowBgR[rowIdx] else fallbackR
+            val bgG = if (rowHasBg[rowIdx]) rowBgG[rowIdx] else fallbackG
+            val bgB = if (rowHasBg[rowIdx]) rowBgB[rowIdx] else fallbackB
+            val bgL = if (rowHasBg[rowIdx]) rowBgLuma[rowIdx] else fallbackLuma
+
             var runStartX = -1
             var runCount = 0
             var runRed = 0
+            var runEdges = 0
+            var runMotion = 0
             var runSumX = 0L
 
             var x = minX
             while (x <= maxX) {
                 val dx = x - centerX
                 val distSq = dx * dx + dySq
-                val insideFov = distSq <= fovRadiusSq && distSq >= centerReticleIgnoreSq
+                val insideFov = distSq <= innerScanRadiusSq
                 if (insideFov) {
-                    insideSampleCount++
-                    val px = pixelBuffer[rowOffset + x]
-                    val isRedEnemyCue = isHostileRedAccent(px)
-                    val isFg = isRedEnemyCue || isForegroundSilhouette(px, meanBgR, meanBgG, meanBgB)
-                    if (isFg) {
-                        foregroundCount++
-                        if (runStartX < 0) {
-                            runStartX = x
-                            runCount = 1
-                            runSumX = x.toLong()
-                            runRed = if (isRedEnemyCue) 1 else 0
-                        } else {
-                            runCount++
-                            runSumX += x
-                            if (isRedEnemyCue) runRed++
+                    val px = pixelBuffer[rowOff + x]
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+
+                    // Skip neutral pure-white center crosshair overlay pixels so our reticle isn't tracked
+                    val isWhiteReticlePixel = distSq <= reticleMaskRadiusSq && r > 225 && g > 225 && b > 225
+                    if (!isWhiteReticlePixel) {
+                        insideSampleCount++
+                        val luma = lumaBuffer[rowOff + x]
+                        val isRedEnemyCue = isHostileRedAccent(r, g, b)
+
+                        // Row-baseline color + luma contrast (handles dark targets & light targets cleanly)
+                        val rowColorDiff = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                        val rowLumaDiff = abs(luma - bgL)
+
+                        // Local horizontal flanking contrast + silhouette edge sharpness
+                        val lx = (x - flankOffset).coerceAtLeast(lumaMinX)
+                        val rx = (x + flankOffset).coerceAtMost(lumaMaxX)
+                        val flankAvg = (lumaBuffer[rowOff + lx] + lumaBuffer[rowOff + rx]) shr 1
+                        val flankContrast = abs(luma - flankAvg)
+                        val gradH = abs(lumaBuffer[rowOff + (x + 1)] - lumaBuffer[rowOff + (x - 1)])
+
+                        val isMotionCue = cameraSteady &&
+                            abs(luma - prevFovLuma[prevOff + (x - minX)]) >= 20
+
+                        val isSilhouetteEdge = flankContrast >= 24 && gradH >= 10
+                        val isRowContrast = rowColorDiff >= 62 || rowLumaDiff >= 26
+                        val isFg = isRedEnemyCue || isRowContrast || isSilhouetteEdge || isMotionCue
+
+                        if (isFg) {
+                            foregroundCount++
+                            if (runStartX < 0) {
+                                runStartX = x
+                                runCount = 1
+                                runSumX = x.toLong()
+                                runRed = if (isRedEnemyCue) 1 else 0
+                                runEdges = if (gradH >= 12) 1 else 0
+                                runMotion = if (isMotionCue) 1 else 0
+                            } else {
+                                runCount++
+                                runSumX += x
+                                if (isRedEnemyCue) runRed++
+                                if (gradH >= 12) runEdges++
+                                if (isMotionCue) runMotion++
+                            }
+                        } else if (runStartX >= 0) {
+                            if (runCount >= 2) {
+                                mergeRun(candidates, runStartX, x - step, y, runCount, runSumX, runRed, runEdges, runMotion)
+                            }
+                            runStartX = -1
+                            runCount = 0
+                            runRed = 0
+                            runEdges = 0
+                            runMotion = 0
+                            runSumX = 0L
                         }
-                    } else if (runStartX >= 0) {
-                        if (runCount >= 2) {
-                            mergeRun(candidates, runStartX, x - step, y, runCount, runSumX, runRed)
-                        }
-                        runStartX = -1
-                        runCount = 0
-                        runRed = 0
-                        runSumX = 0L
                     }
                 } else if (runStartX >= 0) {
                     if (runCount >= 2) {
-                        mergeRun(candidates, runStartX, x - step, y, runCount, runSumX, runRed)
+                        mergeRun(candidates, runStartX, x - step, y, runCount, runSumX, runRed, runEdges, runMotion)
                     }
                     runStartX = -1
                     runCount = 0
                     runRed = 0
+                    runEdges = 0
+                    runMotion = 0
                     runSumX = 0L
                 }
                 x += step
             }
             if (runStartX >= 0 && runCount >= 2) {
-                mergeRun(candidates, runStartX, maxX, y, runCount, runSumX, runRed)
+                mergeRun(candidates, runStartX, maxX, y, runCount, runSumX, runRed, runEdges, runMotion)
             }
             y += step
         }
 
-        // Ignore full-FOV flashbang / explosion / solid wall (>68% saturated foreground)
+        // Save current FOV luma for next-frame motion detection
+        val fovPixelsNeeded = boxW * boxH
+        if (prevFovLuma.size != fovPixelsNeeded) {
+            prevFovLuma = IntArray(fovPixelsNeeded)
+        }
+        for (yy in minY..maxY) {
+            val srcOff = yy * w + minX
+            val dstOff = (yy - minY) * boxW
+            System.arraycopy(lumaBuffer, srcOff, prevFovLuma, dstOff, boxW)
+        }
+        prevFovBoxW = boxW
+        prevFovBoxH = boxH
+        hasPrevFov = true
+
+        // Ignore full-FOV flashbang / explosion / solid wall (>78% saturated foreground)
         val fgRatio = foregroundCount.toFloat() / max(1, insideSampleCount).toFloat()
         var teammatesSkipped = 0
         var chosenTargetX = 0f
         var chosenTargetY = 0f
         var chosenDist = Float.MAX_VALUE
+        var chosenScore = -1f
         var chosenConf = 0
         var chosenMethod = "NONE"
         var chosenLabel = "--"
 
-        // Evaluate 30fps CV clusters strictly inside the FOV circle
-        if (fgRatio <= 0.68f) {
-            val minClusterPixels = if (fovRadiusScaled < 24f) 5 else 10
+        if (fgRatio <= 0.78f) {
+            val minClusterPixels = if (fovRadiusScaled < 28f) 4 else 7
             for (box in candidates) {
                 if (box.pixelCount < minClusterPixels) continue
-                // Skip overly wide horizontal HUD bars
-                if (box.width > fovRadiusScaled * 1.65f && box.height < 6) continue
+                // Skip overly wide horizontal HUD lines/bars
+                if (box.width > fovRadiusScaled * 1.45f && box.height <= 5) continue
+                // Skip wide bottom weapon/optic barrel frames clinging to bottom of FOV
+                if (box.maxY >= centerY + fovRadiusScaled * 0.76f &&
+                    box.width >= fovRadiusScaled * 0.58f &&
+                    box.redAccentCount < 3
+                ) {
+                    continue
+                }
 
                 if (teamFilterEnabled && hasTeammateGuideAboveOrAround(pixelBuffer, w, h, box)) {
                     teammatesSkipped++
@@ -380,13 +552,29 @@ class AiAimVisionAnalyzer(
                 val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
 
                 // Strictly enforce FOV circle boundary
-                if (dist <= fovRadiusScaled && dist < chosenDist) {
-                    chosenDist = dist
-                    chosenTargetX = tx
-                    chosenTargetY = ty
-                    chosenConf = ((box.pixelCount.toFloat() / 36f).coerceIn(0.58f, 0.96f) * 100f).roundToInt()
-                    chosenMethod = if (box.redAccentCount >= 3) "AI-HOSTILE" else "CV-PERSON"
-                    chosenLabel = "Person Inside FOV"
+                if (dist <= fovRadiusScaled) {
+                    // Score favors humanoid compactness, edge contrast, hostile/motion cues & center proximity
+                    val aspect = box.height.toFloat() / max(1, box.width).toFloat()
+                    val humanoidBonus = if (aspect in 0.75f..4.5f) 1.45f else 0.85f
+                    val hostileBonus = if (box.redAccentCount >= 2) 1.6f else 1.0f
+                    val motionBonus = if (box.motionHits >= 3) 1.25f else 1.0f
+                    val proximity = (1.15f - (dist / max(1f, fovRadiusScaled)) * 0.65f).coerceIn(0.4f, 1.15f)
+                    val score = (box.pixelCount + box.edgeHits * 2 + box.redAccentCount * 4) *
+                        humanoidBonus * hostileBonus * motionBonus * proximity
+
+                    if (score > chosenScore) {
+                        chosenScore = score
+                        chosenDist = dist
+                        chosenTargetX = tx
+                        chosenTargetY = ty
+                        chosenConf = ((box.pixelCount.toFloat() / 28f).coerceIn(0.60f, 0.96f) * 100f).roundToInt()
+                        chosenMethod = when {
+                            box.redAccentCount >= 3 -> "AI-HOSTILE"
+                            box.motionHits >= 4 -> "CV-MOTION"
+                            else -> "CV-PERSON"
+                        }
+                        chosenLabel = "Person Inside FOV"
+                    }
                 }
             }
         }
@@ -398,8 +586,9 @@ class AiAimVisionAnalyzer(
             val pdy = poseTarget.y - centerY
             val pDist = hypot(pdx.toDouble(), pdy.toDouble()).toFloat()
             if (pDist <= fovRadiusScaled) {
-                // If CV tracker already locked nearby on the same person at 30fps, blend for instant frame precision
-                if (chosenMethod != "NONE" && hypot((chosenTargetX - poseTarget.x).toDouble(), (chosenTargetY - poseTarget.y).toDouble()) <= fovRadiusScaled * 0.45f) {
+                if (chosenMethod != "NONE" &&
+                    hypot((chosenTargetX - poseTarget.x).toDouble(), (chosenTargetY - poseTarget.y).toDouble()) <= fovRadiusScaled * 0.48f
+                ) {
                     chosenTargetX = poseTarget.x * 0.45f + chosenTargetX * 0.55f
                     chosenTargetY = poseTarget.y * 0.45f + chosenTargetY * 0.55f
                     chosenDist = hypot((chosenTargetX - centerX).toDouble(), (chosenTargetY - centerY).toDouble()).toFloat()
@@ -448,18 +637,20 @@ class AiAimVisionAnalyzer(
         // 5. Steer crosshair smoothly toward the detected person inside the FOV circle
         val rawDx = chosenTargetX - centerX
         val rawDy = chosenTargetY - centerY
-        val deadzonePx = 2.0f
+        val deadzonePx = 1.5f
         var steerX = 0f
         var steerY = 0f
 
         if (chosenDist > deadzonePx) {
             // Strength scale: Low = 0.5, Med = 1.0, High = 5.0 (max)
-            val gain = strength * 0.16f
-            val maxStep = strength * 6.5f
-            val falloff = (1.0f - (chosenDist / (fovRadiusScaled * 1.55f))).coerceIn(0.45f, 1.0f)
-            steerX = (rawDx * gain * falloff).coerceIn(-maxStep, maxStep)
-            steerY = (rawDy * gain * falloff).coerceIn(-maxStep, maxStep)
-            if (abs(steerX) > 0.04f || abs(steerY) > 0.04f) {
+            val gain = strength * 0.22f
+            val maxStep = strength * 8.0f
+            val falloff = (1.0f - (chosenDist / (fovRadiusScaled * 1.65f))).coerceIn(0.45f, 1.0f)
+            val limitX = max(abs(rawDx) * 0.85f, 1f).coerceAtMost(maxStep)
+            val limitY = max(abs(rawDy) * 0.85f, 1f).coerceAtMost(maxStep)
+            steerX = (rawDx * gain * falloff).coerceIn(-limitX, limitX)
+            steerY = (rawDy * gain * falloff).coerceIn(-limitY, limitY)
+            if (abs(steerX) >= 0.03f || abs(steerY) >= 0.03f) {
                 onSteerDelta(steerX, steerY)
             }
         }
@@ -509,8 +700,6 @@ class AiAimVisionAnalyzer(
         val detector = getPoseDetector() ?: return
         if (source.isRecycled) return
 
-        // Expand pose crop slightly (1.25x FOV radius) so ML Kit has enough body context to detect landmarks,
-        // then strictly filter the resulting aim landmark against the exact FOV circle radius!
         val pad = max(48f, fovRadiusScaled * 1.25f)
         val cropLeft = (centerX - pad).toInt().coerceAtLeast(0)
         val cropTop = (centerY - pad).toInt().coerceAtLeast(0)
@@ -572,7 +761,9 @@ class AiAimVisionAnalyzer(
                                 pixelCount = 20,
                                 sumX = 0L,
                                 sumY = 0L,
-                                redAccentCount = 0
+                                redAccentCount = 0,
+                                edgeHits = 0,
+                                motionHits = 0
                             )
                             val isTeammate = teamFilterEnabled &&
                                 pixelBuffer.size == source.width * source.height &&
@@ -615,7 +806,9 @@ class AiAimVisionAnalyzer(
         y: Int,
         count: Int,
         sumX: Long,
-        redCount: Int
+        redCount: Int,
+        edgeCount: Int,
+        motionCount: Int
     ) {
         for (i in candidates.indices) {
             val box = candidates[i]
@@ -627,10 +820,12 @@ class AiAimVisionAnalyzer(
                 box.sumX += sumX
                 box.sumY += count.toLong() * y.toLong()
                 box.redAccentCount += redCount
+                box.edgeHits += edgeCount
+                box.motionHits += motionCount
                 return
             }
         }
-        if (candidates.size < 32) {
+        if (candidates.size < 40) {
             candidates.add(
                 CandidateCluster(
                     minX = x1,
@@ -640,25 +835,16 @@ class AiAimVisionAnalyzer(
                     pixelCount = count,
                     sumX = sumX,
                     sumY = count.toLong() * y.toLong(),
-                    redAccentCount = redCount
+                    redAccentCount = redCount,
+                    edgeHits = edgeCount,
+                    motionHits = motionCount
                 )
             )
         }
     }
 
-    private fun isForegroundSilhouette(pixel: Int, bgR: Int, bgG: Int, bgB: Int): Boolean {
-        val r = (pixel shr 16) and 0xFF
-        val g = (pixel shr 8) and 0xFF
-        val b = pixel and 0xFF
-        val diff = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-        return diff >= 96
-    }
-
-    private fun isHostileRedAccent(pixel: Int): Boolean {
-        val r = (pixel shr 16) and 0xFF
-        val g = (pixel shr 8) and 0xFF
-        val b = pixel and 0xFF
-        return r >= 165 && (r - g) >= 70 && (r - b) >= 70 && g <= 115 && b <= 115
+    private fun isHostileRedAccent(r: Int, g: Int, b: Int): Boolean {
+        return r >= 155 && (r - g) >= 55 && (r - b) >= 55 && g <= 120 && b <= 120
     }
 
     private fun hasTeammateGuideAboveOrAround(

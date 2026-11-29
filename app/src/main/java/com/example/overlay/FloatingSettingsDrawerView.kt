@@ -1145,6 +1145,14 @@ class FloatingSettingsDrawerView(
         ) { smooth ->
             ControlLayoutManager.setVirtualMousePadSmoothing(context, smooth)
         }
+        addSwitchRow(
+            list,
+            "Trackpad Tap-to-Click",
+            ControlLayoutManager.isVirtualMousePadTapClickEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setVirtualMousePadTapClickEnabled(context, checked)
+        }
         addDivider(list)
 
         // 5. CROSSHAIR & HUD

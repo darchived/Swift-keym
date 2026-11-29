@@ -143,12 +143,13 @@ class OverlayService : Service() {
     private var isVirtualMousePadEnabled = false
     private var virtualMouseToggleBtn: ImageButton? = null
 
-    // Top-layer floating bar (Gyro Toggle, Undo, Cogwheel, Redo)
+    // Top-layer floating bar (Gyro Toggle, Virtual Trackpad, Undo, Cogwheel, Keyboard, Redo)
     private var topBarRoot: LinearLayout? = null
     private var topBarParams: WindowManager.LayoutParams? = null
     private var gyroToggleBtn: ImageButton? = null
     private var undoPillBtn: ImageButton? = null
     private var cogToggleBtn: ImageButton? = null
+    private var keyboardToggleBtn: ImageButton? = null
     private var redoPillBtn: ImageButton? = null
 
     // Dedicated Quick-Aim Floating Chip placed beside the Floating Eye Button
@@ -564,7 +565,9 @@ class OverlayService : Service() {
 
     private fun setupVirtualMousePadWindow() {
         val padWidth = ControlUtils.dpToPx(this, 220f).toInt()
-        val padHeight = ControlUtils.dpToPx(this, 180f).toInt()
+        val padHeight = ControlUtils.dpToPx(this, 164f).toInt()
+        val defaultX = (screenWidthPx - padWidth - ControlUtils.dpToPx(this, 28f).toInt()).coerceAtLeast(0)
+        val defaultY = (screenHeightPx - padHeight - ControlUtils.dpToPx(this, 24f).toInt()).coerceAtLeast(0)
         val params = WindowManager.LayoutParams(
             padWidth,
             padHeight,
@@ -573,8 +576,10 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ControlUtils.dpToPx(this@OverlayService, 40f).toInt()
-            y = screenHeightPx / 2 - padHeight / 2
+            x = ControlLayoutManager.getVirtualMousePadPosX(this@OverlayService, defaultX)
+                .coerceIn(0, (screenWidthPx - padWidth).coerceAtLeast(0))
+            y = ControlLayoutManager.getVirtualMousePadPosY(this@OverlayService, defaultY)
+                .coerceIn(0, (screenHeightPx - padHeight).coerceAtLeast(0))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -607,20 +612,16 @@ class OverlayService : Service() {
         pad.isEditMode = editMode
         val actuallyVisible = enabled && !isHudHidden
         val padWidth = ControlUtils.dpToPx(this, 220f).toInt()
-        val padHeight = ControlUtils.dpToPx(this, 180f).toInt()
+        val padHeight = ControlUtils.dpToPx(this, 164f).toInt()
         if (actuallyVisible) {
-            if (editMode) {
-                params.x = ControlUtils.dpToPx(this@OverlayService, 40f).toInt()
-                params.y = (screenHeightPx / 2 - padHeight / 2).coerceAtLeast(0)
-                params.width = padWidth
-                params.height = padHeight
-            } else {
-                // Invisible Play Mode: expand across right 65% of screen below individual buttons
-                params.x = (screenWidthPx * 0.35f).toInt()
-                params.y = 0
-                params.width = (screenWidthPx - params.x).coerceAtLeast(1)
-                params.height = screenHeightPx
-            }
+            val defaultX = (screenWidthPx - padWidth - ControlUtils.dpToPx(this, 28f).toInt()).coerceAtLeast(0)
+            val defaultY = (screenHeightPx - padHeight - ControlUtils.dpToPx(this, 24f).toInt()).coerceAtLeast(0)
+            val maxX = (screenWidthPx - padWidth).coerceAtLeast(0)
+            val maxY = (screenHeightPx - padHeight).coerceAtLeast(0)
+            params.x = ControlLayoutManager.getVirtualMousePadPosX(this, defaultX).coerceIn(0, maxX)
+            params.y = ControlLayoutManager.getVirtualMousePadPosY(this, defaultY).coerceIn(0, maxY)
+            params.width = padWidth
+            params.height = padHeight
             params.flags = BASE_WINDOW_FLAGS
             pad.visibility = View.VISIBLE
             pad.invalidate()
@@ -970,9 +971,7 @@ class OverlayService : Service() {
         redoPillBtn = redoBtn
 
         val keyboardBtn = ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_menu_edit)
-            setColorFilter(0xFFFFFFFF.toInt())
-            setBackgroundColor(Color.TRANSPARENT)
+            setImageResource(R.drawable.ic_keyboard)
             contentDescription = "Toggle Virtual QWERTY Keyboard"
             val p = ControlUtils.dpToPx(this@OverlayService, 6f).toInt()
             setPadding(p, p, p, p)
@@ -980,13 +979,15 @@ class OverlayService : Service() {
             setOnClickListener { toggleFloatingKeyboard() }
             setOnTouchListener(dragListener)
         }
+        keyboardToggleBtn = keyboardBtn
+        styleChipToggleButton(keyboardBtn, keyboardDrawer?.isShowing == true)
 
-        val gyroLp = LinearLayout.LayoutParams(btnSz, btnSz).apply {
+        val chipLp = LinearLayout.LayoutParams(btnSz, btnSz).apply {
             marginEnd = ControlUtils.dpToPx(this@OverlayService, 4f).toInt()
         }
         val vMouseBtn = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_crosshair)
-            contentDescription = "Toggle Virtual Mouse Pad"
+            setImageResource(R.drawable.ic_trackpad)
+            contentDescription = "Toggle Virtual Trackpad"
             val p = ControlUtils.dpToPx(this@OverlayService, 6f).toInt()
             setPadding(p, p, p, p)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -996,11 +997,13 @@ class OverlayService : Service() {
         virtualMouseToggleBtn = vMouseBtn
         styleChipToggleButton(vMouseBtn, ControlLayoutManager.isVirtualMousePadEnabled(this))
 
-        bar.addView(gyroBtn, gyroLp)
-        bar.addView(vMouseBtn, gyroLp)
+        bar.addView(gyroBtn, chipLp)
+        bar.addView(vMouseBtn, chipLp)
         bar.addView(undoBtn, LinearLayout.LayoutParams(btnSz, btnSz))
         bar.addView(cogBtn, LinearLayout.LayoutParams(btnSz, btnSz))
-        bar.addView(keyboardBtn, LinearLayout.LayoutParams(btnSz, btnSz))
+        bar.addView(keyboardBtn, LinearLayout.LayoutParams(btnSz, btnSz).apply {
+            marginStart = ControlUtils.dpToPx(this@OverlayService, 4f).toInt()
+        })
         bar.addView(redoBtn, LinearLayout.LayoutParams(btnSz, btnSz))
         bar.setOnTouchListener(dragListener)
 
@@ -1367,10 +1370,12 @@ class OverlayService : Service() {
                 windowManager = windowManager,
                 onClose = {
                     keyboardDrawer = null
+                    keyboardToggleBtn?.let { styleChipToggleButton(it, false) }
                 }
             )
         }
         keyboardDrawer?.toggle()
+        keyboardToggleBtn?.let { styleChipToggleButton(it, keyboardDrawer?.isShowing == true) }
     }
 
     private fun toggleSettingsDrawer() {
@@ -1618,6 +1623,7 @@ class OverlayService : Service() {
         fovCircleView = null
         topBarRoot = null
         cogToggleBtn = null
+        keyboardToggleBtn = null
         gyroToggleBtn = null
         virtualMouseToggleBtn = null
         undoPillBtn = null
@@ -2145,7 +2151,16 @@ class OverlayService : Service() {
                 }
                 startFlushLoop()
             } else {
-                stopFlushLoopAndClear()
+                // Reset touch swipe filters without discarding queued Gyro / Virtual Trackpad / AI deltas
+                synchronized(aimLock) {
+                    smoothedVelX = 0f
+                    smoothedVelY = 0f
+                    inertiaVelX = 0f
+                    inertiaVelY = 0f
+                    isInertiaGliding = false
+                    thumbDownDragAccumulator = 0f
+                }
+                startFlushLoop()
             }
         }
     }

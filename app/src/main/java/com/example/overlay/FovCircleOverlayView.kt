@@ -8,10 +8,19 @@ import android.view.View
 import com.example.customcontrols.ControlLayoutManager
 import com.example.customcontrols.utils.ControlUtils
 import com.example.vision.AiVisionTerminalBus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
  * Renders the configurable 1..250 px AI FOV Circle overlay.
+ * Live-observes AI Vision tracking state so the circle turns bright green (#69F0AE)
+ * when locked onto a person inside the FOV circle.
  *
  * Opacity polarity per specification:
  * - 0.0f = no opacity / 100% visible
@@ -19,6 +28,9 @@ import kotlin.math.roundToInt
  */
 @SuppressLint("ViewConstructor")
 class FovCircleOverlayView(context: Context) : View(context) {
+
+    private var attachScope: CoroutineScope? = null
+    private var collectorJob: Job? = null
 
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xAA000000.toInt()
@@ -40,6 +52,29 @@ class FovCircleOverlayView(context: Context) : View(context) {
     private val idleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xEEFFFFFF.toInt()
         style = Paint.Style.FILL
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        attachScope = scope
+        collectorJob = scope.launch {
+            combine(
+                AiVisionTerminalBus.isScreenVisionActive,
+                AiVisionTerminalBus.isTracking
+            ) { active, tracking -> active to tracking }
+                .collect {
+                    invalidate()
+                }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        collectorJob?.cancel()
+        collectorJob = null
+        attachScope?.cancel()
+        attachScope = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {

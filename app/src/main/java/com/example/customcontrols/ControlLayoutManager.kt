@@ -73,6 +73,9 @@ object ControlLayoutManager {
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_X = "virtual_mouse_pad_sens_x"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_Y = "virtual_mouse_pad_sens_y"
     private const val KEY_VIRTUAL_MOUSE_PAD_SMOOTHING = "virtual_mouse_pad_smoothing"
+    private const val KEY_VIRTUAL_MOUSE_PAD_POS_X = "virtual_mouse_pad_pos_x"
+    private const val KEY_VIRTUAL_MOUSE_PAD_POS_Y = "virtual_mouse_pad_pos_y"
+    private const val KEY_VIRTUAL_MOUSE_PAD_TAP_CLICK = "virtual_mouse_pad_tap_click"
     private const val DIR_CONTROLMAP = "controlmap"
     private const val DIR_ICONS = "control_icons"
 
@@ -618,6 +621,75 @@ object ControlLayoutManager {
             .edit()
             .putFloat(KEY_VIRTUAL_MOUSE_PAD_SMOOTHING, smoothing.coerceIn(0f, 1.0f))
             .apply()
+    }
+
+    fun getVirtualMousePadPosX(context: Context, defaultX: Int): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return if (prefs.contains(KEY_VIRTUAL_MOUSE_PAD_POS_X)) {
+            prefs.getInt(KEY_VIRTUAL_MOUSE_PAD_POS_X, defaultX)
+        } else {
+            defaultX
+        }
+    }
+
+    fun getVirtualMousePadPosY(context: Context, defaultY: Int): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return if (prefs.contains(KEY_VIRTUAL_MOUSE_PAD_POS_Y)) {
+            prefs.getInt(KEY_VIRTUAL_MOUSE_PAD_POS_Y, defaultY)
+        } else {
+            defaultY
+        }
+    }
+
+    fun setVirtualMousePadPos(context: Context, x: Int, y: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_VIRTUAL_MOUSE_PAD_POS_X, x)
+            .putInt(KEY_VIRTUAL_MOUSE_PAD_POS_Y, y)
+            .apply()
+    }
+
+    fun isVirtualMousePadTapClickEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_VIRTUAL_MOUSE_PAD_TAP_CLICK, true)
+
+    fun setVirtualMousePadTapClickEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_VIRTUAL_MOUSE_PAD_TAP_CLICK, enabled)
+            .apply()
+    }
+
+    fun getRealScreenWidth(context: Context): Int {
+        return try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                wm.currentWindowMetrics.bounds.width().coerceAtLeast(1)
+            } else {
+                val dm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                dm.widthPixels.coerceAtLeast(1)
+            }
+        } catch (_: Throwable) {
+            context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        }
+    }
+
+    fun getRealScreenHeight(context: Context): Int {
+        return try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                wm.currentWindowMetrics.bounds.height().coerceAtLeast(1)
+            } else {
+                val dm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                dm.heightPixels.coerceAtLeast(1)
+            }
+        } catch (_: Throwable) {
+            context.resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        }
     }
 
     fun isCrosshairEnabled(context: Context): Boolean =
