@@ -63,15 +63,16 @@ object ControlLayoutManager {
     private const val KEY_RECOIL_ADS_ONLY = "recoil_ads_only"
     private const val KEY_SAVED_MACROS_JSON = "saved_macros_json"
     private const val KEY_GAME_LINKS_JSON = "game_links_json"
+    private const val KEY_AI_AIM_ENABLED = "ai_aim_assist_enabled"
     private const val KEY_AI_AIM_STRENGTH = "ai_aim_assist_strength"
-    private const val KEY_AI_AIM_GATE_PCT = "ai_aim_gate_radius_pct"
     private const val KEY_AI_TEAM_FILTER = "ai_aim_team_filter_enabled"
-    private const val KEY_AI_OCR_NAMES = "ai_aim_ocr_names_enabled"
     private const val KEY_AI_FOV_RADIUS_PX = "ai_fov_radius_px"
     private const val KEY_AI_FOV_CIRCLE_VISIBLE = "ai_fov_circle_visible"
+    private const val KEY_AI_FOV_OPACITY = "ai_fov_opacity"
     private const val KEY_VIRTUAL_MOUSE_PAD_ENABLED = "virtual_mouse_pad_enabled"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_X = "virtual_mouse_pad_sens_x"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_Y = "virtual_mouse_pad_sens_y"
+    private const val KEY_VIRTUAL_MOUSE_PAD_SMOOTHING = "virtual_mouse_pad_smoothing"
     private const val DIR_CONTROLMAP = "controlmap"
     private const val DIR_ICONS = "control_icons"
 
@@ -97,12 +98,43 @@ object ControlLayoutManager {
 
     fun copyPickedImageToIcons(context: Context, uri: Uri): String? {
         return try {
-            val outFile = File(getIconsDir(context), "icon_${System.currentTimeMillis()}.png")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                outFile.outputStream().use { output ->
-                    input.copyTo(output)
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            if (bytes.isEmpty()) return null
+
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            val maxDim = 192
+            var sampleSize = 1
+            while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            var bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+            if (bmp.width > maxDim || bmp.height > maxDim) {
+                val scale = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
+                val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (bmp.height * scale).toInt().coerceAtLeast(1)
+                val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                if (scaled !== bmp) {
+                    bmp.recycle()
+                    bmp = scaled
                 }
             }
+
+            val outFile = File(getIconsDir(context), "icon_${System.currentTimeMillis()}.png")
+            outFile.outputStream().use { output ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, output)
+            }
+            bmp.recycle()
             if (outFile.exists() && outFile.length() > 0L) outFile.absolutePath else null
         } catch (_: Throwable) {
             null
@@ -576,6 +608,18 @@ object ControlLayoutManager {
             .apply()
     }
 
+    fun getVirtualMousePadSmoothing(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_VIRTUAL_MOUSE_PAD_SMOOTHING, 0.25f)
+            .coerceIn(0f, 1.0f)
+
+    fun setVirtualMousePadSmoothing(context: Context, smoothing: Float) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_VIRTUAL_MOUSE_PAD_SMOOTHING, smoothing.coerceIn(0f, 1.0f))
+            .apply()
+    }
+
     fun isCrosshairEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_CROSSHAIR_ENABLED, false)
@@ -827,31 +871,33 @@ object ControlLayoutManager {
     }
 
     /**
-     * AI Vision Aim Assist Strength: 0.0f = Off, otherwise 0.5f..5.0f.
+     * Aim Assist ON/OFF toggle (requires Screen Projection service granted & active).
      */
-    fun getAiAimStrength(context: Context): Float {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_AI_AIM_STRENGTH, 0.0f)
-        return if (raw < 0.25f) 0.0f else raw.coerceIn(0.5f, 5.0f)
-    }
+    fun isAiAimEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AI_AIM_ENABLED, false)
 
-    fun setAiAimStrength(context: Context, strength: Float) {
-        val clean = if (strength < 0.25f) 0.0f else strength.coerceIn(0.5f, 5.0f)
+    fun setAiAimEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putFloat(KEY_AI_AIM_STRENGTH, clean)
+            .putBoolean(KEY_AI_AIM_ENABLED, enabled)
             .apply()
     }
 
-    fun getAiCrosshairGatePct(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_AI_AIM_GATE_PCT, 0.22f)
-            .coerceIn(0.10f, 0.40f)
+    /**
+     * AI Vision Aim Assist Strength: Low = 0.5f, Med = 1.0f, High = 5.0f (max 5.0f).
+     */
+    fun getAiAimStrength(context: Context): Float {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_AI_AIM_STRENGTH, 1.0f)
+        return if (raw < 0.45f) 1.0f else raw.coerceIn(0.5f, 5.0f)
+    }
 
-    fun setAiCrosshairGatePct(context: Context, pct: Float) {
+    fun setAiAimStrength(context: Context, strength: Float) {
+        val clean = strength.coerceIn(0.5f, 5.0f)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putFloat(KEY_AI_AIM_GATE_PCT, pct.coerceIn(0.10f, 0.40f))
+            .putFloat(KEY_AI_AIM_STRENGTH, clean)
             .apply()
     }
 
@@ -878,6 +924,21 @@ object ControlLayoutManager {
             .apply()
     }
 
+    /**
+     * FOV Circle Opacity: 0.0f = no opacity (100% visible), 1.0f = completely invisible.
+     */
+    fun getAiFovOpacity(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_AI_FOV_OPACITY, 0.0f)
+            .coerceIn(0.0f, 1.0f)
+
+    fun setAiFovOpacity(context: Context, opacity: Float) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_AI_FOV_OPACITY, opacity.coerceIn(0.0f, 1.0f))
+            .apply()
+    }
+
     fun isAiTeamFilterEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_AI_TEAM_FILTER, true)
@@ -886,17 +947,6 @@ object ControlLayoutManager {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AI_TEAM_FILTER, enabled)
-            .apply()
-    }
-
-    fun isAiOcrNamesEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AI_OCR_NAMES, true)
-
-    fun setAiOcrNamesEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_AI_OCR_NAMES, enabled)
             .apply()
     }
 

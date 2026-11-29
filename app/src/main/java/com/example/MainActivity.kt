@@ -86,7 +86,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,7 +127,11 @@ import com.example.ui.theme.SubtleGrey
 import com.example.ui.theme.SurfaceElevatedGrey
 import com.example.ui.theme.SurfaceGrey
 import com.example.ui.theme.SwiftKeyMTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.io.File
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -136,7 +143,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        ShizukuHelper.init()
+        ShizukuHelper.init(this)
         ControlLayoutManager.ensureDefaultLayouts(this)
 
         setContent {
@@ -194,10 +201,14 @@ class MainActivity : ComponentActivity() {
         var showNewPresetDialog by remember { mutableStateOf(false) }
         var showChangelogDialog by remember {
             mutableStateOf(
-                BuildConfig.VERSION_CODE > ControlLayoutManager.getLastSeenChangelogVersionCode(context)
+                ControlLayoutManager.getLastSeenChangelogVersionCode(context) < BuildConfig.VERSION_CODE
             )
         }
+        var showCrashLogDialog by remember { mutableStateOf(false) }
+        var lastCrashText by remember { mutableStateOf("") }
+        var shizukuUpdateStatus by remember { mutableStateOf<String?>(null) }
         var renameTarget by remember { mutableStateOf<LayoutProfileInfo?>(null) }
+        val activityScope = rememberCoroutineScope()
 
         val controlMapDirPath = remember {
             ControlLayoutManager.getControlMapDir(context).absolutePath
@@ -356,6 +367,41 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (t: Throwable) {
                     Toast.makeText(context, "Invalid .skm backup: ${t.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        val shizukuApkUpdateLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            if (!ShizukuHelper.isShizukuAvailable() || !ShizukuHelper.hasPermission()) {
+                Toast.makeText(context, "Authorize Shizuku first to install APK updates.", Toast.LENGTH_LONG).show()
+                return@rememberLauncherForActivityResult
+            }
+            shizukuUpdateStatus = "Staging APK & running pm install via Shizuku..."
+            activityScope.launch {
+                try {
+                    val outFile = withContext(Dispatchers.IO) {
+                        val baseDir = context.externalCacheDir ?: context.cacheDir
+                        val target = File(baseDir, "swiftkeym_update.apk")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        target
+                    }
+                    ShizukuHelper.executeShellCommandAsync(
+                        context,
+                        "pm install -i com.android.vending -r \"${outFile.absolutePath}\""
+                    ) { result ->
+                        shizukuUpdateStatus = if (result.isSuccess) {
+                            "✓ Update installed via Shizuku (Restricted Settings bypassed)."
+                        } else {
+                            "Install failed (${result.exitCode}): ${result.output}"
+                        }
+                    }
+                } catch (t: Throwable) {
+                    shizukuUpdateStatus = "Error staging APK: ${t.message}"
                 }
             }
         }
@@ -837,6 +883,70 @@ class MainActivity : ComponentActivity() {
                                         Text("Auto-Unlock Overlay via Shizuku")
                                     }
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    shizukuApkUpdateLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("shizuku_install_update_apk_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, BorderGrey),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = SurfaceElevatedGrey,
+                                    contentColor = PureWhite
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SystemUpdate,
+                                    contentDescription = "Install Update APK via Shizuku"
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("Install Update APK via Shizuku")
+                            }
+
+                            if (!shizukuUpdateStatus.isNullOrBlank()) {
+                                Text(
+                                    text = shizukuUpdateStatus ?: "",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SoftWhite
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val crashFile = File(context.filesDir, "last_crash.txt")
+                                    lastCrashText = try {
+                                        if (crashFile.exists()) {
+                                            crashFile.readText().ifBlank { "No crash recorded." }
+                                        } else {
+                                            "No crash log recorded yet. SwiftKeyMApp crash guard is active."
+                                        }
+                                    } catch (t: Throwable) {
+                                        "Failed to read crash log: ${t.message}"
+                                    }
+                                    showCrashLogDialog = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("view_last_crash_log_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, BorderGrey),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = BgDarkGrey,
+                                    contentColor = SoftWhite
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.BugReport,
+                                    contentDescription = "View Last Crash Log"
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("View Last Crash Log")
                             }
                         }
                     }
@@ -2149,6 +2259,54 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = { previewJson = null }) {
                         Text("Close", color = PureWhite)
+                    }
+                }
+            )
+        }
+
+        if (showCrashLogDialog) {
+            AlertDialog(
+                onDismissRequest = { showCrashLogDialog = false },
+                containerColor = SurfaceGrey,
+                title = {
+                    Text(
+                        text = "Last Crash Log",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite
+                    )
+                },
+                text = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .verticalScroll(rememberScrollState())
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BgDarkGrey)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = lastCrashText,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftWhite
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showCrashLogDialog = false }) {
+                        Text("Close", color = PureWhite)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        try {
+                            File(context.filesDir, "last_crash.txt").delete()
+                        } catch (_: Throwable) {
+                        }
+                        lastCrashText = "Crash log cleared."
+                    }) {
+                        Text("Clear", color = MutedGrey)
                     }
                 }
             )

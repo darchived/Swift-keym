@@ -151,13 +151,53 @@ public class ControlButton extends Button implements ControlInterface {
         }
     }
 
+    private Bitmap decodeSampledBitmapFromBytes(byte[] bytes, int maxDim) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            int inSample = 1;
+            int w = bounds.outWidth;
+            int h = bounds.outHeight;
+            while (w / inSample > maxDim || h / inSample > maxDim) {
+                inSample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = Math.max(1, inSample);
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Bitmap decodeSampledBitmapFromFile(String path, int maxDim) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            int inSample = 1;
+            int w = bounds.outWidth;
+            int h = bounds.outHeight;
+            while (w / inSample > maxDim || h / inSample > maxDim) {
+                inSample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = Math.max(1, inSample);
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(path, opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private Bitmap loadCustomBitmap() {
         String base64 = mProperties.imageBase64 != null ? mProperties.imageBase64 : "";
         if (!base64.isEmpty() && cachedIconBitmap == null) {
             try {
                 byte[] decoded = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
-                cachedIconBitmap = BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
-                return cachedIconBitmap;
+                cachedIconBitmap = decodeSampledBitmapFromBytes(decoded, 192);
+                if (cachedIconBitmap != null) return cachedIconBitmap;
             } catch (Throwable ignored) {}
         }
         String path = mProperties.iconPath != null ? mProperties.iconPath : "";
@@ -169,12 +209,14 @@ public class ControlButton extends Button implements ControlInterface {
         if (path.equals(cachedIconPath) && cachedIconBitmap != null) {
             return cachedIconBitmap;
         }
-        File file = new File(path);
-        if (file.exists()) {
-            cachedIconBitmap = BitmapFactory.decodeFile(path);
-            cachedIconPath = path;
-            return cachedIconBitmap;
-        }
+        try {
+            File file = new File(path);
+            if (file.exists()) {
+                cachedIconBitmap = decodeSampledBitmapFromFile(path, 192);
+                cachedIconPath = path;
+                return cachedIconBitmap;
+            }
+        } catch (Throwable ignored) {}
         return cachedIconBitmap;
     }
 

@@ -413,18 +413,30 @@ public class EditControlSideDialog {
                         if (savedPath != null) {
                             data.iconPath = savedPath;
                             try {
-                                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(savedPath);
+                                int maxDim = 192;
+                                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                                bounds.inJustDecodeBounds = true;
+                                android.graphics.BitmapFactory.decodeFile(savedPath, bounds);
+                                int inSample = 1;
+                                while (bounds.outWidth / inSample > maxDim || bounds.outHeight / inSample > maxDim) {
+                                    inSample *= 2;
+                                }
+                                android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+                                opts.inSampleSize = Math.max(1, inSample);
+                                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(savedPath, opts);
                                 if (bmp != null) {
-                                    int maxDim = 256;
                                     float scale = Math.min((float) maxDim / bmp.getWidth(), (float) maxDim / bmp.getHeight());
                                     if (scale < 1.0f) {
-                                        int w = Math.round(bmp.getWidth() * scale);
-                                        int h = Math.round(bmp.getHeight() * scale);
-                                        bmp = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true);
+                                        int w = Math.max(1, Math.round(bmp.getWidth() * scale));
+                                        int h = Math.max(1, Math.round(bmp.getHeight() * scale));
+                                        android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true);
+                                        if (scaled != bmp) bmp.recycle();
+                                        bmp = scaled;
                                     }
                                     java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
                                     bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, baos);
                                     data.imageBase64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP);
+                                    bmp.recycle();
                                 }
                             } catch (Throwable ignored) {}
                             target.updateProperties();

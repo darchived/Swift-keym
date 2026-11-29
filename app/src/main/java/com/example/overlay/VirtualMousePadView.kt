@@ -3,16 +3,18 @@ package com.example.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.drawable.GradientDrawable
+import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import com.example.customcontrols.ControlLayoutManager
-import com.example.customcontrols.utils.ControlUtils
 import com.example.input.InputBridge
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sign
 
 @SuppressLint("ViewConstructor")
 class VirtualMousePadView(
@@ -21,63 +23,95 @@ class VirtualMousePadView(
     private val windowParams: WindowManager.LayoutParams
 ) : View(context) {
 
-    var onKeepAlive: (() -> Unit)? = null
+    var isEditMode: Boolean = false
+    var onMoveDelta: ((Float, Float) -> Unit)? = null
 
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var downX = 0f
     private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var currentX = 0f
+    private var currentY = 0f
     private var isDragging = false
-    private var isWindowMoving = false
+
+    private var filteredX = 0f
+    private var filteredY = 0f
+    private var prevSampleDx = 0f
+    private var prevSampleDy = 0f
+    private var hasPrevSample = false
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x88121212.toInt()
+
+    private val bgPaint = Paint().apply {
+        color = Color.parseColor("#881E1E1E")
         style = Paint.Style.FILL
-    }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x55FFFFFF.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = ControlUtils.dpToPx(context, 1.5f)
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCCFFFFFF.toInt()
-        textSize = ControlUtils.dpToPx(context, 11f)
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.CENTER
-    }
-    private val crosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x44FFFFFF.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = ControlUtils.dpToPx(context, 1f)
+        isAntiAlias = true
     }
 
+    private val borderPaint = Paint().apply {
+        color = Color.parseColor("#66FFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        isAntiAlias = true
+    }
+
+    private val textPaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 28f
+        isAntiAlias = true
+        textAlign = Paint.Align.CENTER
+    }
+
+    private val crosshairPaint = Paint().apply {
+        color = Color.parseColor("#AAFFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        isAntiAlias = true
+    }
+
+    private val touchPaint = Paint().apply {
+        color = Color.parseColor("#6600E5FF")
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+
+    private val rectF = RectF()
+
     init {
-        elevation = ControlUtils.dpToPx(context, 8f)
+        setBackgroundColor(Color.TRANSPARENT)
+        elevation = 4f
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        // Completely invisible in Play Mode so no box or label blocks gameplay or lingers
+        if (!isEditMode) return
+
         val w = width.toFloat()
         val h = height.toFloat()
-        val r = ControlUtils.dpToPx(context, 16f)
 
-        canvas.drawRoundRect(0f, 0f, w, h, r, r, bgPaint)
-        canvas.drawRoundRect(0f, 0f, w, h, r, r, borderPaint)
+        rectF.set(4f, 4f, w - 4f, h - 4f)
+        canvas.drawRoundRect(rectF, 16f, 16f, bgPaint)
+        canvas.drawRoundRect(rectF, 16f, 16f, borderPaint)
+
+        canvas.drawText("VIRTUAL MOUSE PAD", w / 2f, 36f, textPaint)
 
         val cx = w / 2f
-        val cy = h / 2f
-        canvas.drawLine(cx - 16f, cy, cx + 16f, cy, crosshairPaint)
-        canvas.drawLine(cx, cy - 16f, cx, cy + 16f, crosshairPaint)
+        val cy = h / 2f + 10f
+        canvas.drawLine(cx - 20f, cy, cx + 20f, cy, crosshairPaint)
+        canvas.drawLine(cx, cy - 20f, cx, cy + 20f, crosshairPaint)
 
-        canvas.drawText("VIRTUAL MOUSE PAD", cx, ControlUtils.dpToPx(context, 18f), textPaint)
+        if (isDragging) {
+            canvas.drawCircle(currentX, currentY, 28f, touchPaint)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val sensX = ControlLayoutManager.getVirtualMousePadSensX(context)
         val sensY = ControlLayoutManager.getVirtualMousePadSensY(context)
+        val smoothing = ControlLayoutManager.getVirtualMousePadSmoothing(context).coerceIn(0f, 1f)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -85,41 +119,26 @@ class VirtualMousePadView(
                 val px = event.getX(idx)
                 val py = event.getY(idx)
 
-                if (py < ControlUtils.dpToPx(context, 32f)) {
-                    isWindowMoving = true
-                    downX = event.rawX
-                    downY = event.rawY
-                    return true
-                }
-
                 if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
                     activePointerId = event.getPointerId(idx)
                     downX = px
                     downY = py
                     lastX = px
                     lastY = py
+                    currentX = px
+                    currentY = py
                     isDragging = false
+                    filteredX = 0f
+                    filteredY = 0f
+                    prevSampleDx = 0f
+                    prevSampleDy = 0f
+                    hasPrevSample = false
+                    invalidate()
                 }
-                onKeepAlive?.invoke()
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (isWindowMoving) {
-                    val rawX = event.rawX
-                    val rawY = event.rawY
-                    val dx = rawX - downX
-                    val dy = rawY - downY
-                    downX = rawX
-                    downY = rawY
-                    windowParams.x += dx.toInt()
-                    windowParams.y += dy.toInt()
-                    try {
-                        windowManager.updateViewLayout(this, windowParams)
-                    } catch (_: Throwable) {}
-                    return true
-                }
-
                 val idx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
                     event.findPointerIndex(activePointerId)
                 } else {
@@ -129,6 +148,8 @@ class VirtualMousePadView(
 
                 val currX = event.getX(idx)
                 val currY = event.getY(idx)
+                currentX = currX
+                currentY = currY
 
                 if (!isDragging) {
                     val dist = hypot((currX - downX).toDouble(), (currY - downY).toDouble())
@@ -136,34 +157,57 @@ class VirtualMousePadView(
                     isDragging = true
                     lastX = currX
                     lastY = currY
+                    invalidate()
                     return true
                 }
 
-                val dx = currX - lastX
-                val dy = currY - lastY
+                val rawDx = currX - lastX
+                val rawDy = currY - lastY
                 lastX = currX
                 lastY = currY
 
-                if (dx != 0f || dy != 0f) {
-                    val moveX = dx * sensX
-                    val moveY = dy * sensY
-                    InputBridge.sendMouseMove(moveX, moveY)
-                    onKeepAlive?.invoke()
+                if (rawDx != 0f || rawDy != 0f) {
+                    val alpha = (1.0f - smoothing * 0.78f).coerceIn(0.15f, 1.0f)
+                    filteredX = filteredX + alpha * (rawDx - filteredX)
+                    filteredY = filteredY + alpha * (rawDy - filteredY)
+
+                    val curveX = sign(filteredX) * filteredX * filteredX * 0.08f + filteredX
+                    val curveY = sign(filteredY) * filteredY * filteredY * 0.08f + filteredY
+
+                    val scaledX = curveX * sensX
+                    val scaledY = curveY * sensY
+
+                    val moveX = if (hasPrevSample) prevSampleDx * 0.35f + scaledX * 0.65f else scaledX
+                    val moveY = if (hasPrevSample) prevSampleDy * 0.35f + scaledY * 0.65f else scaledY
+                    prevSampleDx = scaledX
+                    prevSampleDy = scaledY
+                    hasPrevSample = true
+
+                    if (abs(moveX) > 0.05f || abs(moveY) > 0.05f) {
+                        val sink = onMoveDelta
+                        if (sink != null) {
+                            sink.invoke(moveX, moveY)
+                        } else {
+                            InputBridge.sendMouseMove(moveX, moveY)
+                        }
+                    }
+                    if (isEditMode) invalidate()
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
-                if (isWindowMoving) {
-                    isWindowMoving = false
-                    return true
-                }
                 val idx = event.actionIndex
                 if (event.getPointerId(idx) == activePointerId || event.actionMasked != MotionEvent.ACTION_POINTER_UP) {
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     isDragging = false
+                    filteredX = 0f
+                    filteredY = 0f
+                    prevSampleDx = 0f
+                    prevSampleDy = 0f
+                    hasPrevSample = false
+                    invalidate()
                 }
-                onKeepAlive?.invoke()
                 return true
             }
         }

@@ -4,11 +4,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.os.Handler;
 import android.os.IBinder;
-import android.os.RemoteException;
+import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.widget.Toast;
 
 import com.example.BuildConfig;
 
@@ -18,8 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow;
 import rikka.shizuku.Shizuku;
 
 /**
- * Singleton bridge connecting MojoLauncher custom controls to the privileged
- * ShizukuInputService UserService.
+ * Singleton bridge connecting Swift KeyM custom controls to the privileged
+ * ShizukuInputService UserService, hardened against DeadObjectException and
+ * IllegalStateException on Shizuku disconnects.
  */
 public object InputBridge {
     private const val TAG = "InputBridge"
@@ -32,6 +35,9 @@ public object InputBridge {
 
     private val _isServiceConnected = MutableStateFlow(false)
     val isServiceConnected: StateFlow<Boolean> = _isServiceConnected.asStateFlow()
+
+    @Volatile
+    private var appContext: Context? = null
 
     @Volatile
     private var inputService: IInputService? = null
@@ -67,6 +73,7 @@ public object InputBridge {
         private set
 
     private val heldGlfwKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         refreshShizukuState()
@@ -74,24 +81,45 @@ public object InputBridge {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         inputService = null
+        isPrimaryMouseDown = false
+        isSecondaryMouseDown = false
+        heldGlfwKeys.clear()
         _isServiceConnected.value = false
         _isShizukuAlive.value = false
         _hasShizukuPermission.value = false
+
+        val ctx = appContext
+        if (ctx != null) {
+            mainHandler.post {
+                try {
+                    Toast.makeText(
+                        ctx,
+                        "Shizuku disconnected — overlay input paused",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            if (service != null && service.pingBinder()) {
-                val svc = IInputService.Stub.asInterface(service)
-                inputService = svc
-                _isServiceConnected.value = true
-                if (isVirtualMouseActive) {
-                    try {
-                        svc.setVirtualMouseActive(true)
-                    } catch (_: RemoteException) {
+            try {
+                if (service != null && service.pingBinder()) {
+                    val svc = IInputService.Stub.asInterface(service)
+                    inputService = svc
+                    _isServiceConnected.value = true
+                    if (isVirtualMouseActive) {
+                        try {
+                            svc.setVirtualMouseActive(true)
+                        } catch (_: Throwable) {
+                        }
                     }
+                    Log.i(TAG, "Connected to ShizukuInputService")
                 }
-                Log.i(TAG, "Connected to ShizukuInputService")
+            } catch (t: Throwable) {
+                Log.w(TAG, "onServiceConnected error", t)
             }
         }
 
@@ -102,11 +130,20 @@ public object InputBridge {
         }
     }
 
-    fun init() {
+    @JvmOverloads
+    fun init(context: Context? = null) {
+        if (context != null) {
+            appContext = context.applicationContext
+        }
         if (!listenersRegistered) {
             listenersRegistered = true
-            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-            Shizuku.addBinderDeadListener(binderDeadListener)
+            try {
+                Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+                Shizuku.addBinderDeadListener(binderDeadListener)
+            } catch (t: Throwable) {
+                listenersRegistered = false
+                Log.w(TAG, "Failed to register Shizuku binder listeners", t)
+            }
         }
         refreshShizukuState()
     }
@@ -131,13 +168,14 @@ public object InputBridge {
     }
 
     fun bindService(context: Context) {
+        appContext = context.applicationContext
         refreshShizukuState()
         if (!_isShizukuAlive.value || !_hasShizukuPermission.value) return
         if (inputService != null && _isServiceConnected.value) return
 
-        val appContext = context.applicationContext
+        val appCtx = context.applicationContext
         val args = Shizuku.UserServiceArgs(
-            ComponentName(appContext.packageName, ShizukuInputService::class.java.name)
+            ComponentName(appCtx.packageName, ShizukuInputService::class.java.name)
         )
             .daemon(false)
             .processNameSuffix("input_service")
@@ -153,14 +191,19 @@ public object InputBridge {
     }
 
     fun unbindService() {
-        resetAll()
-        destroyUinput()
+        try {
+            resetAll()
+        } catch (_: Throwable) {
+        }
+        try {
+            destroyUinput()
+        } catch (_: Throwable) {
+        }
         val args = userServiceArgs
         if (args != null) {
             try {
                 Shizuku.unbindUserService(args, serviceConnection, true)
-            } catch (t: Throwable) {
-                Log.w(TAG, "Error unbinding ShizukuInputService", t)
+            } catch (_: Throwable) {
             }
         }
         inputService = null
@@ -172,8 +215,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.destroyUinput()
-        } catch (e: RemoteException) {
-            Log.w(TAG, "destroyUinput failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -262,8 +304,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.injectKey(androidKey, action, 0)
-        } catch (e: RemoteException) {
-            Log.e(TAG, "injectKey failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -279,8 +320,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.injectMouseButton(button, down)
-        } catch (e: RemoteException) {
-            Log.e(TAG, "injectMouseButton failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -290,8 +330,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.injectMouseMove(dx, dy)
-        } catch (e: RemoteException) {
-            Log.e(TAG, "injectMouseMove failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -300,8 +339,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.injectMouseScroll(vScroll, hScroll)
-        } catch (e: RemoteException) {
-            Log.e(TAG, "injectMouseScroll failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -311,8 +349,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.setVirtualMouseActive(active)
-        } catch (e: RemoteException) {
-            Log.w(TAG, "setVirtualMouseActive failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -321,8 +358,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.sendMouseKeepAlive()
-        } catch (e: RemoteException) {
-            Log.w(TAG, "sendMouseKeepAlive failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -335,8 +371,7 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.resetAllInputs()
-        } catch (e: RemoteException) {
-            Log.w(TAG, "resetAllInputs failed", e)
+        } catch (_: Throwable) {
         }
     }
 
@@ -354,28 +389,32 @@ public object InputBridge {
                 val output = raw.substring(nl + 1)
                 code to output
             }
-        } catch (e: RemoteException) {
-            Log.e(TAG, "execShell failed", e)
-            -1 to (e.message ?: "RemoteException")
+        } catch (t: Throwable) {
+            Log.e(TAG, "execShell failed", t)
+            -1 to (t.message ?: "Binder failure")
         }
     }
 
     @JvmStatic
     fun getForegroundPackageViaShizuku(): String? {
         if (inputService == null) return null
-        val (code, out) = execShell("dumpsys window windows | grep mCurrentFocus")
-        if (code == 0 && out.isNotBlank()) {
-            val regex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
-            val match = regex.find(out)
-            if (match != null) return match.groupValues[1]
+        return try {
+            val (code, out) = execShell("dumpsys window windows | grep mCurrentFocus")
+            if (code == 0 && out.isNotBlank()) {
+                val regex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
+                val match = regex.find(out)
+                if (match != null) return match.groupValues[1]
+            }
+            val (c2, out2) = execShell("dumpsys activity activities | grep topResumedActivity")
+            if (c2 == 0 && out2.isNotBlank()) {
+                val regex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
+                val match = regex.find(out2)
+                if (match != null) return match.groupValues[1]
+            }
+            null
+        } catch (_: Throwable) {
+            null
         }
-        val (c2, out2) = execShell("dumpsys activity activities | grep topResumedActivity")
-        if (c2 == 0 && out2.isNotBlank()) {
-            val regex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
-            val match = regex.find(out2)
-            if (match != null) return match.groupValues[1]
-        }
-        return null
     }
 
     @JvmStatic
@@ -383,8 +422,7 @@ public object InputBridge {
         val svc = inputService ?: return false
         return try {
             svc.allowOverlayAppOps(packageName)
-        } catch (e: RemoteException) {
-            Log.w(TAG, "allowOverlayAppOps failed", e)
+        } catch (_: Throwable) {
             false
         }
     }

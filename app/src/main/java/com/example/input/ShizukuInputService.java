@@ -11,12 +11,9 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 public class ShizukuInputService extends IInputService.Stub {
     private static final String TAG = "ShizukuInputService";
-    private static final long MOUSE_KEEP_ALIVE_MS = 1500L;
 
     // Separate kernel virtual USB mouse & keyboard (/dev/uinput) file descriptors
     private volatile int uinputMouseFd = -1;
@@ -29,7 +26,6 @@ public class ShizukuInputService extends IInputService.Stub {
     private final Object mouseLock = new Object();
     private final ConcurrentHashMap<Integer, Long> keyDownTimes = new ConcurrentHashMap<>();
     private final ExecutorService shellExecutor = Executors.newSingleThreadExecutor();
-    private final ScheduledExecutorService keepAliveScheduler = Executors.newSingleThreadScheduledExecutor();
     private volatile int activeMetaState = 0;
     private volatile int mouseButtonState = 0;
 
@@ -40,14 +36,6 @@ public class ShizukuInputService extends IInputService.Stub {
         }
         setHardKeyboardImeSetting(true);
         initUinput();
-        keepAliveScheduler.scheduleAtFixedRate(() -> {
-            if (!virtualMouseActive) return;
-            if (uinputMouseFd < 0) return;
-            long now = SystemClock.uptimeMillis();
-            if (now - lastMouseActivityMs >= 1400L) {
-                sendMouseKeepAlive();
-            }
-        }, MOUSE_KEEP_ALIVE_MS, MOUSE_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS);
     }
 
     private void setHardKeyboardImeSetting(boolean allowSoftImeWithHardKeyboard) {
@@ -203,9 +191,6 @@ public class ShizukuInputService extends IInputService.Stub {
     @Override
     public void setVirtualMouseActive(boolean active) {
         virtualMouseActive = active;
-        if (active) {
-            sendMouseKeepAlive();
-        }
     }
 
     @Override
@@ -352,7 +337,6 @@ public class ShizukuInputService extends IInputService.Stub {
     @Override
     public void destroy() {
         destroyUinput();
-        keepAliveScheduler.shutdownNow();
         shellExecutor.shutdownNow();
         System.exit(0);
     }

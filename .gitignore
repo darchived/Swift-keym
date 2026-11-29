@@ -16,3 +16,10 @@
 local.properties
 .env
 debug.keystore
+*.apk
+*.zip
+*.mp4
+dist/
+.build-outputs/
+app/build/
+public/

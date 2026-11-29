@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM v1.0.3-fixed-crash • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.4-bugd-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -423,33 +423,28 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `ai aim assist preferences clamp strength between off and 0_5 to 5_0`() {
+    fun `ai aim assist preferences clamp strength fov radius opacity and toggles`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
-        ControlLayoutManager.setAiAimStrength(context, 0.0f)
-        assertEquals(0.0f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
+        ControlLayoutManager.setAiAimEnabled(context, true)
+        assertTrue(ControlLayoutManager.isAiAimEnabled(context))
+        ControlLayoutManager.setAiAimEnabled(context, false)
+        assertFalse(ControlLayoutManager.isAiAimEnabled(context))
 
+        // Strength Levels: Low 0.5, Med 1.0, High 5.0 (clamped 0.5..5.0)
         ControlLayoutManager.setAiAimStrength(context, 0.2f)
-        assertEquals(0.0f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
-
-        ControlLayoutManager.setAiAimStrength(context, 2.5f)
-        assertEquals(2.5f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
-
+        assertEquals(0.5f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
+        ControlLayoutManager.setAiAimStrength(context, 1.0f)
+        assertEquals(1.0f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
         ControlLayoutManager.setAiAimStrength(context, 9.5f)
         assertEquals(5.0f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
-
-        ControlLayoutManager.setAiCrosshairGatePct(context, 0.80f)
-        assertEquals(0.40f, ControlLayoutManager.getAiCrosshairGatePct(context), 0.01f)
-
-        ControlLayoutManager.setAiCrosshairGatePct(context, 0.02f)
-        assertEquals(0.10f, ControlLayoutManager.getAiCrosshairGatePct(context), 0.01f)
 
         ControlLayoutManager.setAiTeamFilterEnabled(context, false)
         assertFalse(ControlLayoutManager.isAiTeamFilterEnabled(context))
         ControlLayoutManager.setAiTeamFilterEnabled(context, true)
         assertTrue(ControlLayoutManager.isAiTeamFilterEnabled(context))
 
-        // FOV Circle 1 to 250 px clamping and visibility
+        // FOV Circle 1 to 250 px clamping, visibility, and opacity (0=visible, 1=invisible)
         ControlLayoutManager.setAiFovRadiusPx(context, 200f)
         assertEquals(200f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
         ControlLayoutManager.setAiFovRadiusPx(context, 0.5f)
@@ -460,50 +455,66 @@ class ExampleRobolectricTest {
         assertFalse(ControlLayoutManager.isAiFovCircleVisible(context))
         ControlLayoutManager.setAiFovCircleVisible(context, true)
         assertTrue(ControlLayoutManager.isAiFovCircleVisible(context))
+
+        ControlLayoutManager.setAiFovOpacity(context, -0.5f)
+        assertEquals(0.0f, ControlLayoutManager.getAiFovOpacity(context), 0.01f)
+        ControlLayoutManager.setAiFovOpacity(context, 1.5f)
+        assertEquals(1.0f, ControlLayoutManager.getAiFovOpacity(context), 0.01f)
     }
 
     @Test
-    fun `ai vision analyzer locks enemy red tag near crosshair skips teammates and respects gate`() {
+    fun `ai vision analyzer tracks person inside fov circle gates on projection and skips teammates`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setAiAimEnabled(context, true)
         ControlLayoutManager.setAiAimStrength(context, 2.5f)
-        ControlLayoutManager.setAiCrosshairGatePct(context, 0.22f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 40f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 65f)
         ControlLayoutManager.setAiTeamFilterEnabled(context, true)
-        ControlLayoutManager.setAiOcrNamesEnabled(context, false)
         com.example.vision.AiVisionTerminalBus.clearLogs()
 
         val w = 320
         val h = 180
-        // 1. Enemy red nametag just right of center crosshair -> MUST steer right (+dx)
-        val enemyBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        enemyBmp.eraseColor(android.graphics.Color.BLACK)
-        val canvas1 = android.graphics.Canvas(enemyBmp)
-        val redPaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(235, 35, 35) }
-        // Center is (160, 90). Place enemy red nametag at x=175..205, y=75..81 (inside 22% gate = 39.6px)
-        canvas1.drawRect(175f, 75f, 205f, 82f, redPaint)
+        fun fillRect(bmp: android.graphics.Bitmap, l: Int, t: Int, r: Int, b: Int, color: Int) {
+            for (py in t until b) {
+                for (px in l until r) {
+                    bmp.setPixel(px, py, color)
+                }
+            }
+        }
+        val personColor = android.graphics.Color.rgb(210, 210, 210)
+        // 1. Person silhouette strictly INSIDE FOV circle right of center -> gated OFF until projection is active
+        val personBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        personBmp.eraseColor(android.graphics.Color.BLACK)
+        // Center is (160, 90). Draw vertical person silhouette at x=176..190, y=72..108
+        fillRect(personBmp, 176, 72, 190, 108, personColor)
 
+        var blockedSteer = 0
+        val analyzerGated = com.example.vision.AiAimVisionAnalyzer(context) { _, _ -> blockedSteer++ }
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+        analyzerGated.processBitmap(personBmp)
+        assertEquals("Should not steer when Projection is OFFLINE", 0, blockedSteer)
+
+        // Now mark Projection ONLINE -> MUST track & steer right (+dx)
         var steeredDx = 0f
-        var steeredDy = 0f
         var steerCount = 0
-        val analyzerEnemy = com.example.vision.AiAimVisionAnalyzer(context) { dx, dy ->
+        val analyzerEnemy = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
             steeredDx += dx
-            steeredDy += dy
             steerCount++
         }
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzerEnemy.processBitmap(enemyBmp)
-        enemyBmp.recycle()
+        analyzerEnemy.processBitmap(personBmp)
+        personBmp.recycle()
 
-        assertTrue("Expected steering toward nearby red enemy nametag", steerCount == 1 && steeredDx > 0.5f)
-        assertTrue(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isLocked == true)
+        assertTrue("Expected steering toward person silhouette inside FOV circle", steerCount == 1 && steeredDx > 0.2f)
+        assertTrue(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isTracking == true)
 
-        // 2. Red nametag surrounded by Warzone Cyan/Blue squad teammate guide -> MUST skip & NOT steer
+        // 2. Person surrounded by Cyan/Blue squad teammate guide -> MUST skip & NOT steer
         val teamBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         teamBmp.eraseColor(android.graphics.Color.BLACK)
-        val canvas2 = android.graphics.Canvas(teamBmp)
-        val cyanPaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(20, 195, 245) }
-        canvas2.drawRect(175f, 75f, 205f, 82f, redPaint)
-        canvas2.drawRect(160f, 68f, 174f, 84f, cyanPaint)
+        val cyanColor = android.graphics.Color.rgb(20, 195, 245)
+        fillRect(teamBmp, 176, 72, 190, 108, personColor)
+        fillRect(teamBmp, 168, 62, 196, 71, cyanColor)
 
         var teamSteerCount = 0
         val analyzerTeam = com.example.vision.AiAimVisionAnalyzer(context) { _, _ ->
@@ -516,11 +527,10 @@ class ExampleRobolectricTest {
         assertEquals(0, teamSteerCount)
         assertTrue((com.example.vision.AiVisionTerminalBus.activeTarget.value?.teammatesSkipped ?: 0) >= 1)
 
-        // 3. Enemy red nametag far outside crosshair gate (x=65..95, y=40..46) -> MUST NOT steer
+        // 3. Target far OUTSIDE FOV circle (x=30..50, y=20..50) -> MUST NOT steer
         val farBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         farBmp.eraseColor(android.graphics.Color.BLACK)
-        val canvas3 = android.graphics.Canvas(farBmp)
-        canvas3.drawRect(65f, 40f, 95f, 46f, redPaint)
+        fillRect(farBmp, 30, 20, 50, 50, personColor)
 
         var farSteerCount = 0
         val analyzerFar = com.example.vision.AiAimVisionAnalyzer(context) { _, _ ->
@@ -531,7 +541,8 @@ class ExampleRobolectricTest {
         farBmp.recycle()
 
         assertEquals(0, farSteerCount)
-        assertFalse(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isLocked == true)
+        assertFalse(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isTracking == true)
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
     }
 
     @Test

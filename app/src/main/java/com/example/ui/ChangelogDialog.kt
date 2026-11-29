@@ -59,6 +59,17 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.4-bugd-fixed",
+        tag = "Latest Major Upgrade",
+        items = listOf(
+            "FOV Circle AI Person Assist (1–250px): Completely rebuilt AI Aim Assist gated behind Screen Projection grant, detecting persons strictly inside the FOV circle via on-device ML Kit Pose + 30fps CV, with AI Status (ONLINE/OFFLINE), Aim Assist ON/OFF, Levels (Low 0.5 / Med 1.0 / High 5.0), Ignore Teammates, FOV Opacity (0=Visible to 1=Invisible), and Live Tracking Terminal.",
+            "Global Crash Guard & Crash Log Viewer: Registered SwiftKeyMApp uncaught exception guard logging to files/last_crash.txt with a 'View Last Crash Log' button on the main screen, plus DeadObjectException/binder-dead guards across all Shizuku IPC calls.",
+            "Camera Stutter & Pointer Capture Fix: Removed 1500ms idle keep-alive pulses in 3D Look mode so GeForce NOW keeps pointer capture cleanly, expanded invisible right-65% Aim Swipe Zone, hid Virtual Mouse Pad chrome in Play Mode, and added 2-sample velocity smoothing.",
+            "Zero Ghost Windows on Shutdown: Master activeOverlayViews tracker with removeAllOverlayViewsSafely() clears every overlay window immediately on Turn Off / onDestroy.",
+            "Built-In Shizuku APK Installer & Diagnostics: Added 'Install Update APK via Shizuku' directly on MainActivity to install APK updates bypassing Play Protect & Android Restricted Settings."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.3-fixed-crash",
         tag = "Critical Hotfix",
         items = listOf(

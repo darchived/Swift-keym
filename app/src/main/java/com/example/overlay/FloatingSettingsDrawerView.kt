@@ -771,56 +771,114 @@ class FloatingSettingsDrawerView(
         }
         addDivider(list)
 
-        // 4. AI SCREEN VISION AIM ASSIST
-        addSectionHeader(list, "AI SCREEN VISION AIM ASSIST")
-        val aiStrength = ControlLayoutManager.getAiAimStrength(context)
-        val aiPresetIdx = when {
-            aiStrength < 0.25f -> 0
-            Math.abs(aiStrength - 1.2f) < 0.2f -> 1
-            Math.abs(aiStrength - 2.5f) < 0.2f -> 2
-            Math.abs(aiStrength - 4.2f) < 0.2f -> 3
-            else -> -1
-        }
-        addChipSelectorRow(
+        // 4. AI FOV CIRCLE AIM ASSIST
+        val isProjectionOnline = AiVisionTerminalBus.isScreenVisionActive.value
+        addSectionHeader(
             list,
-            labels = arrayOf("Off", "Low (1.2)", "Med (2.5)", "High (4.2)"),
-            selectedIndex = aiPresetIdx,
-            sp = sp
-        ) { idx ->
-            val v = when (idx) {
-                1 -> 1.2f
-                2 -> 2.5f
-                3 -> 4.2f
-                else -> 0.0f
-            }
-            ControlLayoutManager.setAiAimStrength(context, v)
-            callbacks.onAimProfileUpdated()
-            AiVisionTerminalBus.appendLog(
-                "DRAWER: AI Strength set to ${if (v < 0.5f) "OFF" else String.format(Locale.US, "%.1f", v)}"
-            )
-            refreshContent(Page.MAIN)
+            "AI FOV AIM ASSIST • STATUS: ${if (isProjectionOnline) "ONLINE" else "OFFLINE"}"
+        )
+
+        if (!isProjectionOnline) {
+            list.addView(TextView(context).apply {
+                text = "⚠ Projection Service grant required in main app for Aim Assist, Levels, and Ignore Teammates to work."
+                setTextColor(0xFFFFD180.toInt())
+                textSize = 11f
+                setPadding(sp / 2, 2, sp / 2, sp / 2)
+            })
         }
 
-        // Exact Off (0.0) -> 0.5..5.0 slider (46 steps: 0=OFF, 1..46=0.5..5.0)
+        // Gated Aim Assist ON/OFF Switch
+        run {
+            val sw = Switch(context).apply {
+                text = "Aim Assist (${if (ControlLayoutManager.isAiAimEnabled(context)) "ON" else "OFF"})"
+                setTextColor(if (isProjectionOnline) 0xFFFFFFFF.toInt() else 0xFF888888.toInt())
+                textSize = 12.5f
+                isChecked = ControlLayoutManager.isAiAimEnabled(context)
+                isEnabled = isProjectionOnline
+                alpha = if (isProjectionOnline) 1.0f else 0.45f
+                setPadding(sp / 2, sp, sp / 2, sp)
+                setOnCheckedChangeListener { button, checked ->
+                    ControlLayoutManager.setAiAimEnabled(context, checked)
+                    button.text = "Aim Assist (${if (checked) "ON" else "OFF"})"
+                    callbacks.onAimProfileUpdated()
+                    AiVisionTerminalBus.appendLog("DRAWER: Aim Assist ${if (checked) "ON" else "OFF"}")
+                }
+            }
+            list.addView(sw)
+        }
+
+        // Gated Strength Levels: Low (0.5), Med (1.0), High (5.0)
+        val aiStrength = ControlLayoutManager.getAiAimStrength(context)
+        val aiPresetIdx = when {
+            Math.abs(aiStrength - 0.5f) < 0.08f -> 0
+            Math.abs(aiStrength - 1.0f) < 0.08f -> 1
+            Math.abs(aiStrength - 5.0f) < 0.08f -> 2
+            else -> -1
+        }
+        run {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(sp / 2, 4, sp / 2, sp)
+                alpha = if (isProjectionOnline) 1.0f else 0.45f
+            }
+            val labels = arrayOf("Low (0.5)", "Med (1.0)", "High (5.0)")
+            val values = floatArrayOf(0.5f, 1.0f, 5.0f)
+            labels.forEachIndexed { idx, label ->
+                val chip = Button(context).apply {
+                    text = label
+                    isAllCaps = false
+                    textSize = 10.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    minWidth = 0
+                    minHeight = 0
+                    isEnabled = isProjectionOnline
+                    stateListAnimator = null
+                    setPadding(4, 2, 4, 2)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ControlUtils.dpToPx(context, 32f).toInt(),
+                        1f
+                    ).apply {
+                        if (idx < labels.lastIndex) {
+                            marginEnd = ControlUtils.dpToPx(context, 4f).toInt()
+                        }
+                    }
+                    styleChip(this, idx == aiPresetIdx)
+                    setOnClickListener {
+                        if (!isProjectionOnline) return@setOnClickListener
+                        ControlLayoutManager.setAiAimStrength(context, values[idx])
+                        callbacks.onAimProfileUpdated()
+                        AiVisionTerminalBus.appendLog("DRAWER: Level set to $label")
+                        refreshContent(Page.MAIN)
+                    }
+                }
+                row.addView(chip)
+            }
+            list.addView(row)
+        }
+
+        // Gated Fine Strength Slider (0.5 .. 5.0 max)
         run {
             val box = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(sp / 2, sp / 2, sp / 2, sp / 2)
+                alpha = if (isProjectionOnline) 1.0f else 0.45f
             }
-            val curStep = if (aiStrength < 0.25f) 0 else (1 + Math.round((aiStrength - 0.5f) * 10f)).coerceIn(1, 46)
+            val curStep = Math.round((aiStrength - 0.5f) * 10f).coerceIn(0, 45)
             val tv = TextView(context).apply {
-                text = "AI Aim Strength: ${if (aiStrength < 0.5f) "OFF" else String.format(Locale.US, "%.1f / 5.0", aiStrength)}"
+                text = "Assist Strength: ${String.format(Locale.US, "%.1f / 5.0", aiStrength)}"
                 setTextColor(0xFFE0E0E0.toInt())
                 textSize = 12f
             }
             val seek = SeekBar(context).apply {
-                max = 46
+                max = 45
                 progress = curStep
+                isEnabled = isProjectionOnline
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                         if (!fromUser) return
-                        val next = if (progress <= 0) 0.0f else (0.5f + ((progress - 1) * 0.1f)).coerceIn(0.5f, 5.0f)
-                        tv.text = "AI Aim Strength: ${if (next < 0.5f) "OFF" else String.format(Locale.US, "%.1f / 5.0", next)}"
+                        val next = (0.5f + (progress * 0.1f)).coerceIn(0.5f, 5.0f)
+                        tv.text = "Assist Strength: ${String.format(Locale.US, "%.1f / 5.0", next)}"
                         ControlLayoutManager.setAiAimStrength(context, next)
                         callbacks.onAimProfileUpdated()
                     }
@@ -833,27 +891,33 @@ class FloatingSettingsDrawerView(
             list.addView(box)
         }
 
-        addFloatSliderRow(
-            list,
-            label = "Crosshair Gate",
-            min = 0.10f,
-            max = 0.40f,
-            step = 0.02f,
-            initial = ControlLayoutManager.getAiCrosshairGatePct(context),
-            sp = sp,
-            format = "%.0f%%",
-            displayAsPercent = true
-        ) { pct ->
-            ControlLayoutManager.setAiCrosshairGatePct(context, pct)
+        // Gated Ignore Teammates Switch
+        run {
+            val sw = Switch(context).apply {
+                text = "Ignore Teammates"
+                setTextColor(if (isProjectionOnline) 0xFFFFFFFF.toInt() else 0xFF888888.toInt())
+                textSize = 12.5f
+                isChecked = ControlLayoutManager.isAiTeamFilterEnabled(context)
+                isEnabled = isProjectionOnline
+                alpha = if (isProjectionOnline) 1.0f else 0.45f
+                setPadding(sp / 2, sp, sp / 2, sp)
+                setOnCheckedChangeListener { _, checked ->
+                    ControlLayoutManager.setAiTeamFilterEnabled(context, checked)
+                    AiVisionTerminalBus.appendLog("DRAWER: Ignore Teammates ${if (checked) "ON" else "OFF"}")
+                }
+            }
+            list.addView(sw)
         }
 
+        // Personalization: Show/Hide FOV Circle, Radius 1..250px, Opacity 0=Visible..1=Invisible
         addSwitchRow(
             list,
-            "Warzone Teammate Filter",
-            ControlLayoutManager.isAiTeamFilterEnabled(context),
+            "Show FOV Circle",
+            ControlLayoutManager.isAiFovCircleVisible(context),
             sp
         ) { checked ->
-            ControlLayoutManager.setAiTeamFilterEnabled(context, checked)
+            ControlLayoutManager.setAiFovCircleVisible(context, checked)
+            callbacks.onAimProfileUpdated()
         }
 
         addFloatSliderRow(
@@ -870,17 +934,28 @@ class FloatingSettingsDrawerView(
             callbacks.onAimProfileUpdated()
         }
 
-        addSwitchRow(
+        addFloatSliderRow(
             list,
-            "Show FOV Circle Overlay",
-            ControlLayoutManager.isAiFovCircleVisible(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setAiFovCircleVisible(context, checked)
+            label = "FOV Opacity (0=Visible..1=Invis)",
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            initial = ControlLayoutManager.getAiFovOpacity(context),
+            sp = sp,
+            format = "%.2f",
+            valueFormatter = { v ->
+                when {
+                    v <= 0.02f -> "0.00 (Visible)"
+                    v >= 0.98f -> "1.00 (Invisible)"
+                    else -> String.format(Locale.US, "%.2f", v)
+                }
+            }
+        ) { opacity ->
+            ControlLayoutManager.setAiFovOpacity(context, opacity)
             callbacks.onAimProfileUpdated()
         }
 
-        // Compact Live AI Vision Terminal directly below AI Aim Assist controls
+        // Compact Live AI Tracking Terminal
         val termBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -904,7 +979,7 @@ class FloatingSettingsDrawerView(
             gravity = Gravity.CENTER_VERTICAL
         }
         val termTitle = TextView(context).apply {
-            text = "AI VISION TERMINAL"
+            text = "AI TRACKING TERMINAL • ${AiVisionTerminalBus.aiStatusText.value}"
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
@@ -1056,6 +1131,19 @@ class FloatingSettingsDrawerView(
             format = "%.1fx"
         ) { valY ->
             ControlLayoutManager.setVirtualMousePadSensY(context, valY)
+        }
+        addFloatSliderRow(
+            list,
+            label = "Virtual Mouse Smoothing",
+            min = 0.0f,
+            max = 1.0f,
+            step = 0.05f,
+            initial = ControlLayoutManager.getVirtualMousePadSmoothing(context),
+            sp = sp,
+            format = "%.0f%%",
+            displayAsPercent = true
+        ) { smooth ->
+            ControlLayoutManager.setVirtualMousePadSmoothing(context, smooth)
         }
         addDivider(list)
 
@@ -1623,22 +1711,23 @@ class FloatingSettingsDrawerView(
         val lgTv = aiTerminalLogTv ?: return
 
         val active = AiVisionTerminalBus.isScreenVisionActive.value
+        val tracking = AiVisionTerminalBus.isTracking.value
         val headline = AiVisionTerminalBus.statusHeadline.value
         val target = AiVisionTerminalBus.activeTarget.value
         val logs = AiVisionTerminalBus.terminalLogs.value
 
-        stTv.text = if (active) "● $headline" else "○ $headline (Start in Main App)"
+        stTv.text = if (active) "● $headline" else "○ OFFLINE (Grant Screen Projection in Main App)"
         stTv.setTextColor(
             when {
-                target?.isLocked == true -> 0xFFFF8A80.toInt()
-                active -> 0xFF69F0AE.toInt()
+                tracking -> 0xFF69F0AE.toInt()
+                active -> 0xFFFFD180.toInt()
                 else -> 0xFFA8A8A8.toInt()
             }
         )
         tgTv.text = if (target != null) {
-            "TARGET: ${target.targetName} | ${target.tagType} | OFF: (${target.dxPx},${target.dyPx})px | TEAM SKIP: ${target.teammatesSkipped}"
+            "STATE: ${if (target.isTracking) "TRACKING" else "NOT TRACKING"} | ${target.detectionMethod} | OFF: (${target.dxPx},${target.dyPx})px | TEAM SKIP: ${target.teammatesSkipped}"
         } else {
-            "TARGET: -- | TAG: NONE | OFF: (0,0)px | TEAM SKIP: 0"
+            "STATE: NOT TRACKING | NONE | OFF: (0,0)px | TEAM SKIP: 0"
         }
         lgTv.text = logs.takeLast(6).joinToString("\n")
     }

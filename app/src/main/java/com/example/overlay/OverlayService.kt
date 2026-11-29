@@ -112,10 +112,25 @@ class OverlayService : Service() {
     private var screenWidthPx = 1920
     private var screenHeightPx = 1080
 
+    // Master list tracking EVERY WindowManager overlay view to guarantee zero ghost windows on shutdown
+    private val activeOverlayViews = java.util.concurrent.CopyOnWriteArrayList<View>()
+
     // Individual control windows & their desired sizes when visible
     private val controlWindows = LinkedHashMap<View, WindowManager.LayoutParams>()
     private val controlDesiredSizes = HashMap<View, Pair<Int, Int>>()
     private val controlLogicalVisible = HashMap<View, Boolean>()
+
+    private fun addOverlayViewSafely(view: View, params: WindowManager.LayoutParams) {
+        if (!activeOverlayViews.contains(view)) {
+            activeOverlayViews.add(view)
+        }
+        try {
+            if (!view.isAttachedToWindow) {
+                windowManager.addView(view, params)
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     // Bottom-layer 3D Aim Swipe Zone (right half, OFF by default)
     private var aimZoneView: AimSwipeZoneView? = null
@@ -255,10 +270,7 @@ class OverlayService : Service() {
                 }
             } else {
                 controlWindows[view] = params
-                try {
-                    windowManager.addView(view, params)
-                } catch (_: Throwable) {
-                }
+                addOverlayViewSafely(view, params)
                 bringFloatingChromeToFront()
             }
         }
@@ -305,6 +317,11 @@ class OverlayService : Service() {
             controlWindows.remove(view)
             controlDesiredSizes.remove(view)
             controlLogicalVisible.remove(view)
+            activeOverlayViews.remove(view)
+            try {
+                view.visibility = View.GONE
+            } catch (_: Throwable) {
+            }
             if (view.isAttachedToWindow) {
                 try {
                     windowManager.removeViewImmediate(view)
@@ -319,9 +336,6 @@ class OverlayService : Service() {
 
         override fun onTouchFeedback(rawX: Float, rawY: Float) {
             spawnTouchRipple(rawX, rawY)
-            if (isAimEnabled) {
-                aimZoneView?.postKeepAlive()
-            }
         }
 
         override fun onQuickTurnRequested(degrees: Int) {
@@ -338,9 +352,7 @@ class OverlayService : Service() {
         }
 
         override fun onVirtualMouseTouchActivity() {
-            if (isAimEnabled) {
-                aimZoneView?.postKeepAlive()
-            }
+            // No idle keep-alive pulse so Android InputDispatcher maintains GeForce NOW pointer capture
         }
 
         override fun onShowRadialWheel(data: ControlData, rawX: Float, rawY: Float) {
@@ -365,8 +377,11 @@ class OverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         updateScreenDimensions()
-        ShizukuHelper.init()
-        ShizukuHelper.bindInputService(this)
+        try {
+            ShizukuHelper.init(this)
+            ShizukuHelper.bindInputService(this)
+        } catch (_: Throwable) {
+        }
         ScreenAssistService.steerSink = { dx, dy ->
             aimZoneView?.addAiAssistDelta(dx, dy)
         }
@@ -376,7 +391,7 @@ class OverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopSelf()
+                turnOffService()
                 return START_NOT_STICKY
             }
             ACTION_RELOAD_LAYOUT -> {
@@ -467,6 +482,7 @@ class OverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         updateScreenDimensions()
         updateAimZoneWindowLayout()
+        syncVirtualMousePadFromPrefs()
         gyroController?.resetFilters()
         controlLayout?.relayoutAllControls()
     }
@@ -543,7 +559,7 @@ class OverlayService : Service() {
         zone.visibility = View.GONE
         aimZoneView = zone
         aimZoneParams = params
-        windowManager.addView(zone, params)
+        addOverlayViewSafely(zone, params)
     }
 
     private fun setupVirtualMousePadWindow() {
@@ -565,14 +581,20 @@ class OverlayService : Service() {
             }
         }
         val pad = VirtualMousePadView(this, windowManager, params).apply {
-            onKeepAlive = {
-                aimZoneView?.postKeepAlive()
+            isEditMode = controlLayout?.isModifiable == true
+            onMoveDelta = { dx, dy ->
+                val zone = aimZoneView
+                if (zone != null) {
+                    zone.addPassThruDelta(dx, dy)
+                } else {
+                    InputBridge.sendMouseMove(dx, dy)
+                }
             }
         }
         pad.visibility = View.GONE
         virtualMousePadView = pad
         virtualMousePadParams = params
-        windowManager.addView(pad, params)
+        addOverlayViewSafely(pad, params)
         syncVirtualMousePadFromPrefs()
     }
 
@@ -581,14 +603,27 @@ class OverlayService : Service() {
         isVirtualMousePadEnabled = enabled
         val pad = virtualMousePadView ?: return
         val params = virtualMousePadParams ?: return
+        val editMode = controlLayout?.isModifiable == true
+        pad.isEditMode = editMode
         val actuallyVisible = enabled && !isHudHidden
         val padWidth = ControlUtils.dpToPx(this, 220f).toInt()
         val padHeight = ControlUtils.dpToPx(this, 180f).toInt()
         if (actuallyVisible) {
-            params.width = padWidth
-            params.height = padHeight
+            if (editMode) {
+                params.x = ControlUtils.dpToPx(this@OverlayService, 40f).toInt()
+                params.y = (screenHeightPx / 2 - padHeight / 2).coerceAtLeast(0)
+                params.width = padWidth
+                params.height = padHeight
+            } else {
+                // Invisible Play Mode: expand across right 65% of screen below individual buttons
+                params.x = (screenWidthPx * 0.35f).toInt()
+                params.y = 0
+                params.width = (screenWidthPx - params.x).coerceAtLeast(1)
+                params.height = screenHeightPx
+            }
             params.flags = BASE_WINDOW_FLAGS
             pad.visibility = View.VISIBLE
+            pad.invalidate()
         } else {
             params.width = 0
             params.height = 0
@@ -691,7 +726,7 @@ class OverlayService : Service() {
         }
         crosshairView = view
         crosshairParams = params
-        windowManager.addView(view, params)
+        addOverlayViewSafely(view, params)
         syncCrosshairFromPrefs()
     }
 
@@ -712,7 +747,7 @@ class OverlayService : Service() {
         }
         fovCircleView = view
         fovCircleParams = params
-        windowManager.addView(view, params)
+        addOverlayViewSafely(view, params)
         syncFovCircleFromPrefs()
     }
 
@@ -828,7 +863,7 @@ class OverlayService : Service() {
         }
         touchRippleView = ripple
         touchRippleParams = params
-        windowManager.addView(ripple, params)
+        addOverlayViewSafely(ripple, params)
     }
 
     private fun updateRippleWindowState(active: Boolean) {
@@ -971,7 +1006,7 @@ class OverlayService : Service() {
 
         topBarRoot = bar
         topBarParams = params
-        windowManager.addView(bar, params)
+        addOverlayViewSafely(bar, params)
     }
 
     /**
@@ -1009,7 +1044,7 @@ class OverlayService : Service() {
 
         quickAimButton = aimBtn
         quickAimParams = params
-        windowManager.addView(aimBtn, params)
+        addOverlayViewSafely(aimBtn, params)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1044,7 +1079,7 @@ class OverlayService : Service() {
 
         eyeButton = eyeBtn
         eyeParams = params
-        windowManager.addView(eyeBtn, params)
+        addOverlayViewSafely(eyeBtn, params)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1108,7 +1143,7 @@ class OverlayService : Service() {
 
         liveHudPillRoot = pill
         liveHudPillParams = params
-        windowManager.addView(pill, params)
+        addOverlayViewSafely(pill, params)
         updateLiveHudPill()
     }
 
@@ -1129,7 +1164,7 @@ class OverlayService : Service() {
         }
         val gyroTag = if (ControlLayoutManager.isGyroEnabled(this)) " • GYRO" else ""
         val aiStr = ControlLayoutManager.getAiAimStrength(this)
-        val aiTag = if (AiVisionTerminalBus.isScreenVisionActive.value && aiStr >= 0.5f) {
+        val aiTag = if (AiVisionTerminalBus.isScreenVisionActive.value && ControlLayoutManager.isAiAimEnabled(this)) {
             String.format(java.util.Locale.US, " • AI:%.1f", aiStr)
         } else {
             ""
@@ -1303,7 +1338,8 @@ class OverlayService : Service() {
         val params = aimZoneParams ?: return
         val active = isAimEnabled && !isHudHidden
         if (active) {
-            params.x = screenWidthPx / 2
+            // Cover the right 65% of the screen in Play Mode below individual buttons
+            params.x = (screenWidthPx * 0.35f).toInt()
             params.y = 0
             params.width = (screenWidthPx - params.x).coerceAtLeast(1)
             params.height = screenHeightPx
@@ -1373,6 +1409,7 @@ class OverlayService : Service() {
                     override fun onAimProfileUpdated() {
                         hud.aimSensitivity = ControlLayoutManager.getAimSensX(this@OverlayService)
                         hud.isSnapToGridEnabled = ControlLayoutManager.isSnapToGridEnabled(this@OverlayService)
+                        syncFovCircleFromPrefs()
                         updateLiveHudPill()
                     }
 
@@ -1411,7 +1448,7 @@ class OverlayService : Service() {
                     }
 
                     override fun onStopServiceConfirmed() {
-                        stopSelf()
+                        turnOffService()
                     }
 
                     override fun onDrawerVisibilityChanged(visible: Boolean) {
@@ -1433,6 +1470,8 @@ class OverlayService : Service() {
         if (hud.isModifiable && isAimEnabled) {
             setAimEnabled(false)
         }
+        syncVirtualMousePadFromPrefs()
+        aimZoneView?.invalidate()
         gyroController?.paused = isHudHidden || hud.isModifiable
         updateOverlayHistoryButtons(hud.canUndo(), hud.canRedo())
     }
@@ -1512,6 +1551,100 @@ class OverlayService : Service() {
         }
     }
 
+    private fun removeAllOverlayViewsSafely() {
+        isAimEnabled = false
+        isHudHidden = false
+        isFreeLookActive = false
+
+        try {
+            controlLayout?.releaseAllActiveTouches()
+        } catch (_: Throwable) {
+        }
+
+        try {
+            settingsDrawer?.dismiss()
+        } catch (_: Throwable) {
+        }
+        settingsDrawer = null
+
+        try {
+            keyboardDrawer?.dismiss()
+        } catch (_: Throwable) {
+        }
+        keyboardDrawer = null
+
+        try {
+            radialWheelView?.dismissImmediate()
+        } catch (_: Throwable) {
+        }
+        radialWheelView = null
+
+        val allViews = LinkedHashSet<View>()
+        allViews.addAll(controlWindows.keys)
+        allViews.addAll(activeOverlayViews)
+        listOfNotNull(
+            aimZoneView,
+            virtualMousePadView,
+            crosshairView,
+            fovCircleView,
+            touchRippleView,
+            topBarRoot,
+            quickAimButton,
+            eyeButton,
+            liveHudPillRoot
+        ).forEach { allViews.add(it) }
+
+        for (view in allViews) {
+            try {
+                view.visibility = View.GONE
+            } catch (_: Throwable) {
+            }
+            try {
+                if (view.isAttachedToWindow) {
+                    windowManager.removeViewImmediate(view)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        activeOverlayViews.clear()
+        controlWindows.clear()
+        controlDesiredSizes.clear()
+        controlLogicalVisible.clear()
+
+        aimZoneView = null
+        virtualMousePadView = null
+        crosshairView = null
+        fovCircleView = null
+        topBarRoot = null
+        cogToggleBtn = null
+        gyroToggleBtn = null
+        virtualMouseToggleBtn = null
+        undoPillBtn = null
+        redoPillBtn = null
+        quickAimButton = null
+        eyeButton = null
+        touchRippleView = null
+        liveHudPillRoot = null
+        liveHudStatusText = null
+        controlLayout = null
+    }
+
+    private fun turnOffService() {
+        _isRunning.value = false
+        removeAllOverlayViewsSafely()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Throwable) {
+        }
+        stopSelf()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         _isRunning.value = false
@@ -1528,72 +1661,40 @@ class OverlayService : Service() {
         MacroEngine.cancelAll()
         InputBridge.resetAll()
 
-        controlLayout?.releaseAllActiveTouches()
-
-        for (view in ArrayList(controlWindows.keys)) {
-            if (view.isAttachedToWindow) {
-                try {
-                    windowManager.removeViewImmediate(view)
-                } catch (_: Throwable) {
-                }
-            }
+        try {
+            aimZoneView?.release()
+        } catch (_: Throwable) {
         }
-        controlWindows.clear()
-        controlDesiredSizes.clear()
-        controlLogicalVisible.clear()
 
-        settingsDrawer?.dismiss()
-        settingsDrawer = null
-
-        keyboardDrawer?.dismiss()
-        keyboardDrawer = null
-
-        radialWheelView?.dismissImmediate()
-        radialWheelView = null
+        // Remove all overlay windows FIRST before tearing down uinput
+        removeAllOverlayViewsSafely()
 
         try {
             InputBridge.setVirtualMouseActive(false)
-            aimZoneView?.release()
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
 
         try {
             ShizukuHelper.destroyUinput()
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
 
         try {
             ShizukuHelper.executeShellCommand("settings put secure show_ime_with_hard_keyboard 1")
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
 
         try {
             ShizukuHelper.unbindInputService()
-        } catch (_: Throwable) {}
-
-        listOf(aimZoneView, crosshairView, topBarRoot, quickAimButton, eyeButton, touchRippleView, liveHudPillRoot).forEach { view ->
-            if (view != null && view.isAttachedToWindow) {
-                try {
-                    windowManager.removeViewImmediate(view)
-                } catch (_: Throwable) {
-                }
-            }
+        } catch (_: Throwable) {
         }
-
-        aimZoneView = null
-        crosshairView = null
-        topBarRoot = null
-        cogToggleBtn = null
-        quickAimButton = null
-        eyeButton = null
-        touchRippleView = null
-        liveHudPillRoot = null
-        liveHudStatusText = null
-        controlLayout = null
     }
 
     /**
-     * Right-half invisible 3D Aim Swipe Zone layered beneath individual buttons.
+     * Right-65% invisible 3D Aim Swipe Zone layered beneath individual buttons.
      * Active only when Aim Look is toggled ON.
-     * Uses 120Hz (8ms) coalescing flush loop + sub-pixel remainder accumulator, Per-Axis X/Y,
-     * ADS Transition Ramp, Zoom scaling, Edge-Guard bezel rejection, Inertia Glide, Quick Turn,
+     * Uses 120Hz (8ms) coalescing flush loop + 2-sample velocity smoothing + sub-pixel remainder accumulator,
+     * Per-Axis X/Y, ADS Transition Ramp, Zoom scaling, Edge-Guard bezel rejection, Inertia Glide, Quick Turn,
      * and Touch-to-Gyro Hybrid Blending.
      */
     private inner class AimSwipeZoneView(context: Context) : View(context) {
@@ -1612,6 +1713,9 @@ class OverlayService : Service() {
         private val aimLock = Any()
         private var pendingDx = 0f
         private var pendingDy = 0f
+        private var prevRawMoveX = 0f
+        private var prevRawMoveY = 0f
+        private var hasPrevMoveSample = false
         private var smoothedVelX = 0f
         private var smoothedVelY = 0f
         private var inertiaVelX = 0f
@@ -1634,12 +1738,6 @@ class OverlayService : Service() {
             Process.THREAD_PRIORITY_URGENT_DISPLAY
         ).apply { start() }
         private val flushHandler = Handler(flushThread.looper)
-
-        private val keepAliveRunnable = Runnable {
-            if (isAimEnabled && !isHudHidden) {
-                InputBridge.sendMouseKeepAlive()
-            }
-        }
 
         private val flushRunnable = object : Runnable {
             override fun run() {
@@ -1734,6 +1832,9 @@ class OverlayService : Service() {
                 isFlushLoopRunning = false
                 pendingDx = 0f
                 pendingDy = 0f
+                prevRawMoveX = 0f
+                prevRawMoveY = 0f
+                hasPrevMoveSample = false
                 smoothedVelX = 0f
                 smoothedVelY = 0f
                 inertiaVelX = 0f
@@ -1751,11 +1852,6 @@ class OverlayService : Service() {
             flushHandler.post {
                 InputBridge.setVirtualMouseActive(active)
             }
-        }
-
-        fun postKeepAlive() {
-            flushHandler.removeCallbacks(keepAliveRunnable)
-            flushHandler.post(keepAliveRunnable)
         }
 
         fun release() {
@@ -1834,8 +1930,10 @@ class OverlayService : Service() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            // Subtle hairline along the left edge of the aim zone when Aim Look is ON
-            canvas.drawLine(0f, 0f, 0f, height.toFloat(), edgePaint)
+            // Completely invisible in Play Mode; only show subtle edge guide in Edit Mode
+            if (controlLayout?.isModifiable == true) {
+                canvas.drawLine(0f, 0f, 0f, height.toFloat(), edgePaint)
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -1876,6 +1974,9 @@ class OverlayService : Service() {
                                 pendingDx = 0f
                                 pendingDy = 0f
                             }
+                            prevRawMoveX = 0f
+                            prevRawMoveY = 0f
+                            hasPrevMoveSample = false
                             smoothedVelX = 0f
                             smoothedVelY = 0f
                             inertiaVelX = 0f
@@ -1884,8 +1985,6 @@ class OverlayService : Service() {
                             thumbDownDragAccumulator = 0f
                         }
                     }
-                    // Immediately pulse hardware mouse keep-alive on ACTION_DOWN so cursor never hides
-                    postKeepAlive()
                     // NEVER compute delta or inject movement on ACTION_DOWN / ACTION_POINTER_DOWN
                     return true
                 }
@@ -1986,10 +2085,16 @@ class OverlayService : Service() {
                         moveY *= velocityFactor
 
                         synchronized(aimLock) {
-                            pendingDx += moveX
-                            pendingDy += moveY
-                            smoothedVelX = smoothedVelX * 0.55f + moveX * 0.45f
-                            smoothedVelY = smoothedVelY * 0.55f + moveY * 0.45f
+                            val filteredDx = if (hasPrevMoveSample) prevRawMoveX * 0.35f + moveX * 0.65f else moveX
+                            val filteredDy = if (hasPrevMoveSample) prevRawMoveY * 0.35f + moveY * 0.65f else moveY
+                            prevRawMoveX = moveX
+                            prevRawMoveY = moveY
+                            hasPrevMoveSample = true
+
+                            pendingDx += filteredDx
+                            pendingDy += filteredDy
+                            smoothedVelX = smoothedVelX * 0.55f + filteredDx * 0.45f
+                            smoothedVelY = smoothedVelY * 0.55f + filteredDy * 0.45f
                         }
                         startFlushLoop()
                     }
@@ -2023,6 +2128,11 @@ class OverlayService : Service() {
             activePointerId = MotionEvent.INVALID_POINTER_ID
             isDragging = false
             gyroController?.isTouchSwiping = false
+            synchronized(aimLock) {
+                prevRawMoveX = 0f
+                prevRawMoveY = 0f
+                hasPrevMoveSample = false
+            }
 
             val inertia = ControlLayoutManager.getAimInertia(context)
             if (!cancel && wasDragging && inertia > 0.01f &&
@@ -2037,8 +2147,6 @@ class OverlayService : Service() {
             } else {
                 stopFlushLoopAndClear()
             }
-            // Immediately pulse zero-delta keep-alive on ACTION_UP / ACTION_CANCEL so Android keeps cursor visible
-            postKeepAlive()
         }
     }
 }

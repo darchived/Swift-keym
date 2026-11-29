@@ -30,7 +30,7 @@ import kotlin.math.roundToInt
 
 /**
  * Dedicated foreground MediaProjection service (Android 14+ compliant) for
- * real-time AI screen reading & enemy red nametag tracking.
+ * real-time AI screen vision & FOV-circle person tracking.
  */
 class ScreenAssistService : Service() {
 
@@ -135,8 +135,8 @@ class ScreenAssistService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Swift KeyM AI Vision Active")
-            .setContentText("Scanning center crosshair for hostile red nametags (teammates filtered).")
+            .setContentTitle("Swift KeyM AI Vision Online")
+            .setContentText("FOV Circle AI Person Assist active (${captureWidth}x$captureHeight).")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .addAction(0, "Stop Vision", stopIntent)
@@ -193,9 +193,21 @@ class ScreenAssistService : Service() {
         try {
             createReaderAndVirtualDisplay(projection, handler)
             AiVisionTerminalBus.setScreenVisionActive(true)
+            val aimEnabled = ControlLayoutManager.isAiAimEnabled(this)
             val str = ControlLayoutManager.getAiAimStrength(this)
+            val fovRadius = ControlLayoutManager.getAiFovRadiusPx(this).roundToInt()
+            val teamFilter = ControlLayoutManager.isAiTeamFilterEnabled(this)
             AiVisionTerminalBus.appendLog(
-                "AI VISION ARMED (${captureWidth}x$captureHeight) • Strength=${if (str < 0.5f) "OFF" else String.format("%.1f", str)} • TeamFilter=${if (ControlLayoutManager.isAiTeamFilterEnabled(this)) "ON" else "OFF"}"
+                String.format(
+                    java.util.Locale.US,
+                    "AI STATUS: ONLINE (%dx%d) • AimAssist=%s • Strength=%.1f • FOV=%dpx • IgnoreTeammates=%s",
+                    captureWidth,
+                    captureHeight,
+                    if (aimEnabled) "ON" else "OFF",
+                    str,
+                    fovRadius,
+                    if (teamFilter) "ON" else "OFF"
+                )
             )
         } catch (t: Throwable) {
             AiVisionTerminalBus.appendLog("ERROR: VirtualDisplay setup failed: ${t.message}")

@@ -29,12 +29,19 @@ object ShizukuHelper {
     val hasShizukuPermission: StateFlow<Boolean> get() = InputBridge.hasShizukuPermission
     val isServiceConnected: StateFlow<Boolean> get() = InputBridge.isServiceConnected
 
-    fun init() {
-        InputBridge.init()
+    @JvmOverloads
+    fun init(context: Context? = null) {
+        try {
+            InputBridge.init(context)
+        } catch (_: Throwable) {
+        }
     }
 
     fun refreshState() {
-        InputBridge.refreshShizukuState()
+        try {
+            InputBridge.refreshShizukuState()
+        } catch (_: Throwable) {
+        }
     }
 
     fun isShizukuAvailable(): Boolean {
@@ -72,23 +79,38 @@ object ShizukuHelper {
     }
 
     fun addPermissionResultListener(listener: Shizuku.OnRequestPermissionResultListener) {
-        Shizuku.addRequestPermissionResultListener(listener)
+        try {
+            Shizuku.addRequestPermissionResultListener(listener)
+        } catch (_: Throwable) {
+        }
     }
 
     fun removePermissionResultListener(listener: Shizuku.OnRequestPermissionResultListener) {
-        Shizuku.removeRequestPermissionResultListener(listener)
+        try {
+            Shizuku.removeRequestPermissionResultListener(listener)
+        } catch (_: Throwable) {
+        }
     }
 
     fun bindInputService(context: Context) {
-        InputBridge.bindService(context)
+        try {
+            InputBridge.bindService(context)
+        } catch (_: Throwable) {
+        }
     }
 
     fun destroyUinput() {
-        InputBridge.destroyUinput()
+        try {
+            InputBridge.destroyUinput()
+        } catch (_: Throwable) {
+        }
     }
 
     fun unbindInputService() {
-        InputBridge.unbindService()
+        try {
+            InputBridge.unbindService()
+        } catch (_: Throwable) {
+        }
     }
 
     /**

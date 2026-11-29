@@ -16,8 +16,8 @@ android {
     applicationId = "com.stardevs.swiftkeym"
     minSdk = 26
     targetSdk = 34
-    versionCode = 103
-    versionName = "v1.0.3-fixed-crash"
+    versionCode = 104
+    versionName = "1.0.4-bugd-fixed"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -143,7 +143,7 @@ dependencies {
   implementation(libs.shizuku.provider)
   implementation(libs.gson)
   implementation(libs.exp4j)
-  implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.pose.detection)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

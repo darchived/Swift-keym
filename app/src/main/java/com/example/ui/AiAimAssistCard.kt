@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,10 +34,14 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,16 +51,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -85,17 +89,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private fun strengthToSliderStep(strength: Float): Int {
-    if (strength < 0.25f) return 0
-    val clamped = strength.coerceIn(0.5f, 5.0f)
-    return (1 + ((clamped - 0.5f) * 10f).roundToInt()).coerceIn(1, 46)
-}
-
-private fun sliderStepToStrength(step: Int): Float {
-    if (step <= 0) return 0.0f
-    return (0.5f + ((step - 1) * 0.1f)).coerceIn(0.5f, 5.0f)
-}
-
 private fun createCaptureIntent(context: Context): Intent {
     val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -111,14 +104,16 @@ fun AiAimAssistCard(
 ) {
     val context = LocalContext.current
 
+    var aimEnabled by remember { mutableStateOf(ControlLayoutManager.isAiAimEnabled(context)) }
     var strength by remember { mutableFloatStateOf(ControlLayoutManager.getAiAimStrength(context)) }
-    var gatePct by remember { mutableFloatStateOf(ControlLayoutManager.getAiCrosshairGatePct(context)) }
+    var teamFilterEnabled by remember { mutableStateOf(ControlLayoutManager.isAiTeamFilterEnabled(context)) }
     var fovRadiusPx by remember { mutableFloatStateOf(ControlLayoutManager.getAiFovRadiusPx(context)) }
     var fovCircleVisible by remember { mutableStateOf(ControlLayoutManager.isAiFovCircleVisible(context)) }
-    var teamFilterEnabled by remember { mutableStateOf(ControlLayoutManager.isAiTeamFilterEnabled(context)) }
-    var ocrNamesEnabled by remember { mutableStateOf(ControlLayoutManager.isAiOcrNamesEnabled(context)) }
+    var fovOpacity by remember { mutableFloatStateOf(ControlLayoutManager.getAiFovOpacity(context)) }
 
     val isScreenVisionActive by AiVisionTerminalBus.isScreenVisionActive.collectAsStateWithLifecycle()
+    val aiStatusText by AiVisionTerminalBus.aiStatusText.collectAsStateWithLifecycle()
+    val isTracking by AiVisionTerminalBus.isTracking.collectAsStateWithLifecycle()
     val statusHeadline by AiVisionTerminalBus.statusHeadline.collectAsStateWithLifecycle()
     val activeTarget by AiVisionTerminalBus.activeTarget.collectAsStateWithLifecycle()
     val terminalLogs by AiVisionTerminalBus.terminalLogs.collectAsStateWithLifecycle()
@@ -127,10 +122,6 @@ fun AiAimAssistCard(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            if (strength < 0.5f) {
-                strength = 1.2f
-                ControlLayoutManager.setAiAimStrength(context, 1.2f)
-            }
             val serviceIntent = Intent(context, ScreenAssistService::class.java).apply {
                 action = ScreenAssistService.ACTION_START_CAPTURE
                 putExtra(ScreenAssistService.EXTRA_RESULT_CODE, result.resultCode)
@@ -139,8 +130,12 @@ fun AiAimAssistCard(
             ContextCompat.startForegroundService(context, serviceIntent)
             onSyncOverlay()
         } else {
-            AiVisionTerminalBus.appendLog("SYSTEM: Screen capture permission declined.")
-            Toast.makeText(context, "Screen capture permission required for AI Vision", Toast.LENGTH_SHORT).show()
+            AiVisionTerminalBus.appendLog("SYSTEM: Screen Projection grant declined. AI Status remains OFFLINE.")
+            Toast.makeText(
+                context,
+                "Projection Service grant is required for AI Aim Assist",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -182,9 +177,9 @@ fun AiAimAssistCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header
+            // Header + AI STATUS ONLINE/OFFLINE badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -196,13 +191,13 @@ fun AiAimAssistCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.CenterFocusStrong,
-                        contentDescription = "AI Vision Aim Assist",
+                        contentDescription = "FOV Circle AI Aim Assist",
                         tint = PureWhite,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "AI Vision Aim Assist (Macro)",
+                        text = "AI FOV Aim Assist",
                         style = MaterialTheme.typography.titleMedium,
                         color = PureWhite,
                         maxLines = 1,
@@ -210,197 +205,340 @@ fun AiAimAssistCard(
                     )
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (isScreenVisionActive && strength >= 0.5f) PureWhite else SurfaceElevatedGrey,
-                    border = BorderStroke(1.dp, if (isScreenVisionActive) PureWhite else BorderGrey)
-                ) {
-                    Text(
-                        text = when {
-                            isScreenVisionActive && strength >= 0.5f -> "LIVE"
-                            isScreenVisionActive -> "ARMED"
-                            else -> "OFF"
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isScreenVisionActive) Color(0xFF1B3B2B) else SurfaceElevatedGrey,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isScreenVisionActive) Color(0xFF69F0AE) else BorderGrey
+                        ),
+                        modifier = Modifier.testTag("ai_status_badge")
+                    ) {
+                        Text(
+                            text = "AI: $aiStatusText",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isScreenVisionActive) Color(0xFF69F0AE) else MutedGrey,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = when {
+                            isScreenVisionActive && aimEnabled && isTracking -> PureWhite
+                            isScreenVisionActive && aimEnabled -> SurfaceElevatedGrey
+                            else -> BgDarkGrey
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isScreenVisionActive && strength >= 0.5f) BgDarkGrey else SoftWhite,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+                        border = BorderStroke(1.dp, if (isTracking) PureWhite else BorderGrey)
+                    ) {
+                        Text(
+                            text = when {
+                                !isScreenVisionActive -> "LOCKED"
+                                !aimEnabled -> "OFF"
+                                isTracking -> "TRACKING"
+                                else -> "SCANNING"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isScreenVisionActive && aimEnabled && isTracking) BgDarkGrey else SoftWhite,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
             Text(
-                text = "Real-time screen vision macro that locks only onto hostile red nametags near your crosshair while skipping Warzone/FPS squad teammates.",
+                text = "Real-time AI person detection locked strictly inside your FOV circle. When a player enters the circle, the crosshair assists toward them.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MutedGrey
             )
 
-            // Start / Stop Screen Vision Macro Button
+            // Projection Service Grant Button
             Button(
                 onClick = { startOrStopVision() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .testTag("ai_vision_toggle_button"),
+                    .testTag("ai_projection_grant_button"),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isScreenVisionActive) SurfaceElevatedGrey else PureWhite,
                     contentColor = if (isScreenVisionActive) PureWhite else BgDarkGrey
                 ),
-                border = if (isScreenVisionActive) BorderStroke(1.dp, PureWhite) else null
+                border = if (isScreenVisionActive) BorderStroke(1.dp, Color(0xFF69F0AE)) else null
             ) {
                 Icon(
                     imageVector = if (isScreenVisionActive) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                    contentDescription = if (isScreenVisionActive) "Stop AI Screen Vision" else "Start AI Screen Vision"
+                    contentDescription = if (isScreenVisionActive) "Stop Projection Service" else "Grant Projection Service"
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isScreenVisionActive) "Stop Real-Time Screen Vision" else "Start Real-Time Screen Vision",
+                    text = if (isScreenVisionActive) "Stop Screen Projection Service" else "Grant & Start Screen Projection",
                     fontWeight = FontWeight.Bold
                 )
             }
 
-            // Preset Chips: Off / Low / Med / High
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val presets = listOf(
-                    "Off" to 0.0f,
-                    "Low (1.2)" to 1.2f,
-                    "Med (2.5)" to 2.5f,
-                    "High (4.2)" to 4.2f
-                )
-                presets.forEach { (label, presetVal) ->
-                    val isSelected = if (presetVal == 0.0f) {
-                        strength < 0.25f
-                    } else {
-                        abs(strength - presetVal) < 0.15f
-                    }
-                    Surface(
+            // Projection Gate Warning Banner when OFFLINE
+            if (!isScreenVisionActive) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF231F16),
+                    border = BorderStroke(1.dp, Color(0x66FFD180))
+                ) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .testTag("ai_preset_${label.lowercase(Locale.US).substringBefore(" ")}"),
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) PureWhite else SurfaceElevatedGrey,
-                        border = BorderStroke(1.dp, if (isSelected) PureWhite else BorderGrey),
-                        onClick = {
-                            strength = presetVal
-                            ControlLayoutManager.setAiAimStrength(context, presetVal)
-                            onSyncOverlay()
-                            AiVisionTerminalBus.appendLog(
-                                "PRESET: Strength set to ${if (presetVal < 0.5f) "OFF" else String.format(Locale.US, "%.1f", presetVal)} ($label)"
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WarningAmber,
+                            contentDescription = "Projection grant required",
+                            tint = Color(0xFFFFD180),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Projection Service grant is required for Aim Assist, Strength Levels, and Ignore Teammates to work.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFFFE0A3)
+                        )
+                    }
+                }
+            }
+
+            // GATED SECTION: Aim Assist ON/OFF + Levels + Ignore Teammates
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (isScreenVisionActive) 1f else 0.45f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Aim Assist ON/OFF Button Toggle
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceElevatedGrey,
+                    border = BorderStroke(1.dp, if (isScreenVisionActive && aimEnabled) PureWhite else BorderGrey)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Aim Assist",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureWhite
+                            )
+                            Text(
+                                text = if (!isScreenVisionActive) {
+                                    "Blocked until Screen Projection is granted"
+                                } else if (aimEnabled) {
+                                    "ON — Tracking persons inside FOV circle"
+                                } else {
+                                    "OFF — Standing by"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MutedGrey
                             )
                         }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                        Switch(
+                            checked = aimEnabled,
+                            enabled = isScreenVisionActive,
+                            onCheckedChange = { checked ->
+                                aimEnabled = checked
+                                ControlLayoutManager.setAiAimEnabled(context, checked)
+                                onSyncOverlay()
+                                AiVisionTerminalBus.appendLog(
+                                    "AIM ASSIST: ${if (checked) "ENABLED" else "DISABLED"} (Strength=${String.format(Locale.US, "%.1f", strength)})"
+                                )
+                            },
+                            modifier = Modifier.testTag("ai_aim_enabled_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = BgDarkGrey,
+                                checkedTrackColor = PureWhite,
+                                uncheckedThumbColor = MutedGrey,
+                                uncheckedTrackColor = BgDarkGrey
+                            )
+                        )
+                    }
+                }
+
+                // Strength Levels: Low (0.5), Med (1.0), High (5.0)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Assist Strength Level",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f / 5.0", strength),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val levels = listOf(
+                        "Low (0.5)" to 0.5f,
+                        "Med (1.0)" to 1.0f,
+                        "High (5.0)" to 5.0f
+                    )
+                    levels.forEach { (label, valFloat) ->
+                        val selected = abs(strength - valFloat) < 0.08f
+                        Button(
+                            onClick = {
+                                strength = valFloat
+                                ControlLayoutManager.setAiAimStrength(context, valFloat)
+                                onSyncOverlay()
+                                AiVisionTerminalBus.appendLog(
+                                    "LEVEL: Aim Assist strength set to $label"
+                                )
+                            },
+                            enabled = isScreenVisionActive,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("ai_level_${label.lowercase(Locale.US).substringBefore(" ")}"),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) PureWhite else SurfaceElevatedGrey,
+                                contentColor = if (selected) BgDarkGrey else PureWhite,
+                                disabledContainerColor = SurfaceElevatedGrey,
+                                disabledContentColor = MutedGrey
+                            ),
+                            border = BorderStroke(1.dp, if (selected) PureWhite else BorderGrey)
+                        ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isSelected) BgDarkGrey else PureWhite,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1
                             )
                         }
                     }
                 }
+
+                // Fine Strength Slider (0.5 to 5.0 Max)
+                Slider(
+                    value = strength.coerceIn(0.5f, 5.0f),
+                    enabled = isScreenVisionActive,
+                    onValueChange = { next ->
+                        val rounded = (next * 10f).roundToInt() / 10f
+                        strength = rounded.coerceIn(0.5f, 5.0f)
+                        ControlLayoutManager.setAiAimStrength(context, strength)
+                        onSyncOverlay()
+                    },
+                    valueRange = 0.5f..5.0f,
+                    steps = 44,
+                    modifier = Modifier.testTag("ai_strength_slider"),
+                    colors = SliderDefaults.colors(
+                        thumbColor = PureWhite,
+                        activeTrackColor = PureWhite,
+                        inactiveTrackColor = BorderGrey
+                    )
+                )
+
+                // Ignore Teammates ON/OFF
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ignore Teammates",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Skips allied squad markers (blue/cyan/green/purple/yellow) inside FOV",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MutedGrey
+                        )
+                    }
+                    Switch(
+                        checked = teamFilterEnabled,
+                        enabled = isScreenVisionActive,
+                        onCheckedChange = { checked ->
+                            teamFilterEnabled = checked
+                            ControlLayoutManager.setAiTeamFilterEnabled(context, checked)
+                            AiVisionTerminalBus.appendLog(
+                                "FILTER: Ignore Teammates ${if (checked) "ON" else "OFF"}"
+                            )
+                        },
+                        modifier = Modifier.testTag("ai_team_filter_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = BgDarkGrey,
+                            checkedTrackColor = PureWhite,
+                            uncheckedThumbColor = MutedGrey,
+                            uncheckedTrackColor = BgDarkGrey
+                        )
+                    )
+                }
             }
 
-            // Fine Strength Slider: Off (0.0) -> 0.5 .. 5.0
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "AI Aim Assist Strength",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = PureWhite
-                )
-                Text(
-                    text = if (strength < 0.5f) "OFF" else String.format(Locale.US, "%.1f / 5.0", strength),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = PureWhite
-                )
-            }
-            val currentStep = strengthToSliderStep(strength)
-            Slider(
-                value = currentStep.toFloat(),
-                onValueChange = { raw ->
-                    val next = sliderStepToStrength(raw.roundToInt())
-                    strength = next
-                    ControlLayoutManager.setAiAimStrength(context, next)
-                    onSyncOverlay()
-                },
-                valueRange = 0f..46f,
-                steps = 45,
-                modifier = Modifier.testTag("ai_strength_slider"),
-                colors = SliderDefaults.colors(
-                    thumbColor = PureWhite,
-                    activeTrackColor = PureWhite,
-                    inactiveTrackColor = BorderGrey
-                )
-            )
+            HorizontalDivider(color = BorderGrey)
 
-            // Aim Assist FOV Circle Radius Slider (1 to 250 px)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Aim Assist FOV Radius",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = PureWhite
-                )
-                Text(
-                    text = "${fovRadiusPx.roundToInt()} px (1–250)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = PureWhite
-                )
-            }
-            Slider(
-                value = fovRadiusPx,
-                onValueChange = { next ->
-                    fovRadiusPx = next
-                    ControlLayoutManager.setAiFovRadiusPx(context, next)
-                    onSyncOverlay()
-                },
-                valueRange = 1f..250f,
-                steps = 249,
-                modifier = Modifier.testTag("ai_fov_slider"),
-                colors = SliderDefaults.colors(
-                    thumbColor = PureWhite,
-                    activeTrackColor = PureWhite,
-                    inactiveTrackColor = BorderGrey
-                )
-            )
+            // PERSONALIZATION SECTION (FOV Circle + Opacity)
             Text(
-                text = "Only persons/targets strictly INSIDE this FOV circle (1 to 250px) are detectable. Anything outside is ignored.",
+                text = "PERSONALIZATION",
                 style = MaterialTheme.typography.labelMedium,
-                color = MutedGrey
+                fontWeight = FontWeight.Bold,
+                color = SoftWhite,
+                letterSpacing = 0.8.sp
             )
 
-            // Show / Hide FOV Circle Overlay Switch
+            // Show / Hide FOV Circle Switch
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Show FOV Circle Overlay",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = PureWhite
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (fovCircleVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        contentDescription = "FOV Circle Visibility",
+                        tint = PureWhite,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = "Displays the visible white FOV circle on screen",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MutedGrey
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Show FOV Circle",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Toggle the 1–250px detection circle on screen",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MutedGrey
+                        )
+                    }
                 }
                 Switch(
                     checked = fovCircleVisible,
@@ -419,75 +557,86 @@ fun AiAimAssistCard(
                 )
             }
 
-            // Teammate Guide Filter Switch
+            // FOV Circle Radius Slider (1 to 250 px)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Teammate Guide Exclusion",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = PureWhite
-                    )
-                    Text(
-                        text = "Skips targets with Warzone blue/cyan/green/purple/yellow squad markers",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MutedGrey
-                    )
-                }
-                Switch(
-                    checked = teamFilterEnabled,
-                    onCheckedChange = { checked ->
-                        teamFilterEnabled = checked
-                        ControlLayoutManager.setAiTeamFilterEnabled(context, checked)
-                    },
-                    modifier = Modifier.testTag("ai_team_filter_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = BgDarkGrey,
-                        checkedTrackColor = PureWhite,
-                        uncheckedThumbColor = MutedGrey,
-                        uncheckedTrackColor = BgDarkGrey
-                    )
+                Text(
+                    text = "FOV Circle Radius",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite
+                )
+                Text(
+                    text = "${fovRadiusPx.roundToInt()} px (1–250)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PureWhite
                 )
             }
+            Slider(
+                value = fovRadiusPx,
+                onValueChange = { next ->
+                    fovRadiusPx = next.roundToInt().toFloat().coerceIn(1f, 250f)
+                    ControlLayoutManager.setAiFovRadiusPx(context, fovRadiusPx)
+                    onSyncOverlay()
+                },
+                valueRange = 1f..250f,
+                steps = 248,
+                modifier = Modifier.testTag("ai_fov_slider"),
+                colors = SliderDefaults.colors(
+                    thumbColor = PureWhite,
+                    activeTrackColor = PureWhite,
+                    inactiveTrackColor = BorderGrey
+                )
+            )
 
-            // Live OCR Name Reader Switch
+            // FOV Opacity Slider (0 = No Opacity / Visible, 1 = Invisible)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Read Enemy Player Names (OCR)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = PureWhite
-                    )
-                    Text(
-                        text = "Reads visible red nametag text onto the live terminal below",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MutedGrey
-                    )
+                Text(
+                    text = "FOV Opacity",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite
+                )
+                val opacityLabel = when {
+                    fovOpacity <= 0.02f -> "0.00 (Visible)"
+                    fovOpacity >= 0.98f -> "1.00 (Invisible)"
+                    else -> String.format(Locale.US, "%.2f", fovOpacity)
                 }
-                Switch(
-                    checked = ocrNamesEnabled,
-                    onCheckedChange = { checked ->
-                        ocrNamesEnabled = checked
-                        ControlLayoutManager.setAiOcrNamesEnabled(context, checked)
-                    },
-                    modifier = Modifier.testTag("ai_ocr_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = BgDarkGrey,
-                        checkedTrackColor = PureWhite,
-                        uncheckedThumbColor = MutedGrey,
-                        uncheckedTrackColor = BgDarkGrey
-                    )
+                Text(
+                    text = opacityLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PureWhite
                 )
             }
+            Slider(
+                value = fovOpacity,
+                onValueChange = { next ->
+                    val quantized = ((next * 20f).roundToInt() / 20f).coerceIn(0f, 1f)
+                    fovOpacity = quantized
+                    ControlLayoutManager.setAiFovOpacity(context, quantized)
+                    onSyncOverlay()
+                },
+                valueRange = 0f..1f,
+                steps = 19,
+                modifier = Modifier.testTag("ai_fov_opacity_slider"),
+                colors = SliderDefaults.colors(
+                    thumbColor = PureWhite,
+                    activeTrackColor = PureWhite,
+                    inactiveTrackColor = BorderGrey
+                )
+            )
+            Text(
+                text = "0 = full visible circle (no opacity reduction) • 1 = invisible FOV circle",
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedGrey
+            )
 
-            // Live AI Vision Terminal Directly Below Aim Assist
+            // LIVE AI TRACKING TERMINAL
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -517,8 +666,8 @@ fun AiAimAssistCard(
                                     .clip(CircleShape)
                                     .background(
                                         when {
-                                            activeTarget?.isLocked == true -> Color(0xFFFF5252)
-                                            isScreenVisionActive -> Color(0xFF69F0AE)
+                                            isTracking -> Color(0xFF69F0AE)
+                                            isScreenVisionActive -> Color(0xFFFFD180)
                                             else -> SubtleGrey
                                         }
                                     )
@@ -526,17 +675,19 @@ fun AiAimAssistCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Filled.Terminal,
-                                contentDescription = "AI Vision Terminal",
+                                contentDescription = "AI Tracking Terminal",
                                 tint = SoftWhite,
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "AI VISION TERMINAL",
+                                text = "AI TRACKING TERMINAL • $aiStatusText",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp,
-                                color = PureWhite
+                                color = PureWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(
@@ -554,13 +705,17 @@ fun AiAimAssistCard(
                         }
                     }
 
-                    // Live Telemetry Status Line
+                    // Live Tracking Status Line
                     Text(
                         text = statusHeadline,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (activeTarget?.isLocked == true) PureWhite else SoftWhite,
+                        color = when {
+                            isTracking -> Color(0xFF69F0AE)
+                            isScreenVisionActive -> PureWhite
+                            else -> MutedGrey
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -568,9 +723,9 @@ fun AiAimAssistCard(
                     val tgt = activeTarget
                     Text(
                         text = if (tgt != null) {
-                            "TARGET: ${tgt.targetName} | TAG: ${tgt.tagType} | OFF: (${tgt.dxPx}, ${tgt.dyPx})px | TEAM SKIPPED: ${tgt.teammatesSkipped}"
+                            "STATE: ${if (tgt.isTracking) "TRACKING" else "NOT TRACKING"} | METHOD: ${tgt.detectionMethod} | OFF: (${tgt.dxPx}, ${tgt.dyPx})px | TEAM SKIPPED: ${tgt.teammatesSkipped}"
                         } else {
-                            "TARGET: -- | TAG: NONE | OFF: (0, 0)px | TEAM SKIPPED: 0"
+                            "STATE: NOT TRACKING | METHOD: NONE | OFF: (0, 0)px | TEAM SKIPPED: 0"
                         },
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 10.sp,
@@ -600,9 +755,9 @@ fun AiAimAssistCard(
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp,
                                 color = when {
-                                    entry.contains("TARGET READ:") -> Color(0xFFFF8A80)
-                                    entry.contains("TEAMMATE SKIPPED:") -> Color(0xFF80D8FF)
-                                    entry.contains("GUARD:") -> Color(0xFFFFD180)
+                                    entry.contains("TRACKING [") -> Color(0xFF69F0AE)
+                                    entry.contains("IGNORE TEAMMATE:") -> Color(0xFF80D8FF)
+                                    entry.contains("ERROR:") -> Color(0xFFFF8A80)
                                     else -> SoftWhite
                                 }
                             )

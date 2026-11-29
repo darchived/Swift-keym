@@ -7,25 +7,37 @@ import android.graphics.Paint
 import android.view.View
 import com.example.customcontrols.ControlLayoutManager
 import com.example.customcontrols.utils.ControlUtils
+import com.example.vision.AiVisionTerminalBus
+import kotlin.math.roundToInt
 
+/**
+ * Renders the configurable 1..250 px AI FOV Circle overlay.
+ *
+ * Opacity polarity per specification:
+ * - 0.0f = no opacity / 100% visible
+ * - 1.0f = completely invisible
+ */
 @SuppressLint("ViewConstructor")
 class FovCircleOverlayView(context: Context) : View(context) {
 
-    // Outer dark shadow outline so the white circle is 100% visible against any game background
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xAA000000.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = ControlUtils.dpToPx(context, 3.5f)
+        strokeWidth = ControlUtils.dpToPx(context, 3.2f)
     }
 
-    // High-contrast solid white FOV ring
     private val fovPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = ControlUtils.dpToPx(context, 2f)
+        strokeWidth = ControlUtils.dpToPx(context, 1.8f)
     }
 
-    private val centerDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val trackingDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF69F0AE.toInt()
+        style = Paint.Style.FILL
+    }
+
+    private val idleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xEEFFFFFF.toInt()
         style = Paint.Style.FILL
     }
@@ -36,13 +48,27 @@ class FovCircleOverlayView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
+        val opacity = ControlLayoutManager.getAiFovOpacity(context).coerceIn(0f, 1f)
+        val visibilityAlpha = (1.0f - opacity).coerceIn(0f, 1f)
+        if (visibilityAlpha <= 0.01f) return
+
         val cx = w / 2f
         val cy = h / 2f
         val radiusPx = ControlLayoutManager.getAiFovRadiusPx(context)
 
-        // Draw shadow first, then crisp white FOV circle
+        shadowPaint.alpha = (170f * visibilityAlpha).roundToInt().coerceIn(0, 255)
+        fovPaint.alpha = (255f * visibilityAlpha).roundToInt().coerceIn(0, 255)
+        idleDotPaint.alpha = (220f * visibilityAlpha).roundToInt().coerceIn(0, 255)
+        trackingDotPaint.alpha = (245f * visibilityAlpha).roundToInt().coerceIn(0, 255)
+
+        val isTracking = AiVisionTerminalBus.isScreenVisionActive.value &&
+            AiVisionTerminalBus.isTracking.value
+
+        fovPaint.color = if (isTracking) 0xFF69F0AE.toInt() else 0xFFFFFFFF.toInt()
+        fovPaint.alpha = (255f * visibilityAlpha).roundToInt().coerceIn(0, 255)
+
         canvas.drawCircle(cx, cy, radiusPx, shadowPaint)
         canvas.drawCircle(cx, cy, radiusPx, fovPaint)
-        canvas.drawCircle(cx, cy, 3.5f, centerDotPaint)
+        canvas.drawCircle(cx, cy, ControlUtils.dpToPx(context, 2f), if (isTracking) trackingDotPaint else idleDotPaint)
     }
 }
