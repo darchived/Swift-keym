@@ -114,6 +114,16 @@ class RPadView(
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
+        isClickable = false
+        isFocusable = false
+        @SuppressLint("ClickableViewAccessibility")
+        setOnTouchListener { _, event ->
+            if (isEditMode) {
+                handleEditTouch(event)
+            } else {
+                handlePlayTouch(event)
+            }
+        }
     }
 
     fun resetRightStickImmediate() {

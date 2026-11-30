@@ -392,7 +392,7 @@ class OverlayService : Service() {
                     ControlLayoutManager.setRPadEnabled(this@OverlayService, true)
                     controlLayout?.isModifiable = true
                     syncRPadFromPrefs()
-                    Toast.makeText(this@OverlayService, "R-Pad Added (Drag / Resize in Edit Mode)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@OverlayService, "R-Pad Swipe Surface Ready (Drag / Resize in Edit Mode)", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -410,14 +410,16 @@ class OverlayService : Service() {
         } catch (_: Throwable) {
         }
         ScreenAssistService.steerSink = { dx, dy ->
-            val zone = aimZoneView
-            if (zone != null) {
-                zone.addAiAssistDelta(dx, dy)
-            } else {
-                if (!InputBridge.isPointerCaptureActive) {
-                    InputBridge.injectPointerCapture(true)
+            if (!isHudHidden && controlLayout?.isModifiable != true && !isFreeLookActive && calibrationWizard?.isShowing != true) {
+                val zone = aimZoneView
+                if (zone != null) {
+                    zone.addAiAssistDelta(dx, dy)
+                } else {
+                    if (!InputBridge.isPointerCaptureActive) {
+                        InputBridge.injectPointerCapture(true)
+                    }
+                    InputBridge.sendMouseMove(dx, dy)
                 }
-                InputBridge.sendMouseMove(dx, dy)
             }
         }
         serviceScope.launch {
@@ -830,7 +832,7 @@ class OverlayService : Service() {
                 LwjglGlfwKeycode.SPECIALBTN_KEYBOARD -> topBarRoot?.post { toggleFloatingKeyboard() }
                 LwjglGlfwKeycode.SPECIALBTN_VIRTUAL_MOUSE_PAD -> topBarRoot?.post { toggleVirtualMousePad() }
                 LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK -> topBarRoot?.post { toggleGamepadAimMode() }
-                LwjglGlfwKeycode.SPECIALBTN_RPAD -> topBarRoot?.post { toggleRPad() }
+                LwjglGlfwKeycode.SPECIALBTN_RPAD -> { /* R-Pad is never toggled by key/button presses */ }
             }
         }
 
@@ -2184,7 +2186,7 @@ class OverlayService : Service() {
         }
 
         fun addAiAssistDelta(aiDx: Float, aiDy: Float) {
-            if (controlLayout?.isModifiable == true || isFreeLookActive) return
+            if (isHudHidden || controlLayout?.isModifiable == true || isFreeLookActive || calibrationWizard?.isShowing == true) return
             synchronized(aimLock) {
                 pendingDx += aiDx
                 pendingDy += aiDy

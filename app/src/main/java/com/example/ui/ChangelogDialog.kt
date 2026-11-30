@@ -59,8 +59,19 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.7-fixed",
+        tag = "Latest Hotfix Release",
+        items = listOf(
+            "[FIXES] AI Aim Assist Phantom Cursor Movement: Fixed mouse cursor snapping/moving wildly when no enemy is on screen by masking #69F0AE self-overlay lock rings, tightening CV foreground contrast/density gates, rejecting non-human ML Kit categories (Home good / Food / Plant / Place), and requiring corroborated ML Pose landmarks.",
+            "[FIXES] R-Pad Swipe Surface Toggle & Play-Mode Visibility Bug: Fixed R-Pad acting like a visible \"R-Pad Swipe Surface ON/OFF\" toggle button—R-Pad is now 100% transparent with zero border/text in Play Mode, attaches a continuous OnTouchListener with 3px touch slop + 16ms zero-drift center reset, and auto-migrates any legacy R-Pad button.",
+            "[FIXES] Warzone & GeForce NOW Virtual Gamepad Recognition: Configured /dev/uinput with Microsoft Xbox 360 USB identity (0x045e / 0x028e / 0x0110), UI_DEV_SETUP + UI_ABS_SETUP ioctls, digital + analog triggers (BTN_TL2/BTN_TR2 + ABS_Z/ABS_RZ), and removed BTN_TOUCH conflict so Android EventHub recognizes the controller immediately.",
+            "[CHANGES] Smoother AI Aim Steering & HUD Safety Guards: Tuned exponential smoothing deadzone and step gain for jitter-free center tracking, and paused AI steering whenever HUD is hidden, in Edit Mode, Free-Look, or Screen Calibration.",
+            "[ADDITIONS] Automated Regression Coverage: Added Robolectric verification for zero phantom movement on empty/UI scenes, continuous R-Pad Play Mode touch tracking, and LT/RT uinput button mappings."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.6-new",
-        tag = "Latest Controller & Visual Picker Update",
+        tag = "Previous Controller & Visual Picker Update",
         items = listOf(
             "[ADDITIONS] Full Virtual Gamepad (/dev/uinput SwiftKeyM-VirtualGamepad): Hardware-level virtual Xbox/controller device supporting A/B/X/Y, LB/RB, analog LT/RT triggers, Left & Right analog sticks (ABS_X/Y/RX/RY), L3/R3 stick clicks, 8-way Integrated D-Pad, Touchpad click, Select, Home, Menu, Share, and Mic Mute.",
             "[ADDITIONS] Gamepad Aim Look Toggle (Controller Icon): Top floating bar and settings drawer toggle that routes right-side swipe aiming to the Virtual Gamepad Right Stick with 16ms zero-drift center reset.",

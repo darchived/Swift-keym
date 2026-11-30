@@ -123,9 +123,9 @@ public class VisualBindPickerDialog {
             ControlLayout controlLayout,
             Runnable onAfterSpawn
     ) {
-        return new VisualBindPickerDialog(context, isOverlayWindow, controlLayout, (code, label) -> {
+        return new VisualBindPickerDialog(context, isOverlayWindow, null, (code, label) -> {
             if (controlLayout != null && code != LwjglGlfwKeycode.GLFW_KEY_UNKNOWN) {
-                if (!controlLayout.spawnSpecialWidget(code)) {
+                if (!controlLayout.spawnSpecialWidget(code) && !LwjglGlfwKeycode.isWidgetSpawnCode(code)) {
                     controlLayout.setModifiable(true);
                     ControlData data = new ControlData(
                             label,

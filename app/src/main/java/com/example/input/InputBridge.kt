@@ -307,19 +307,24 @@ object InputBridge {
             LwjglGlfwKeycode.SPECIALBTN_MENU,
             LwjglGlfwKeycode.SPECIALBTN_TOGGLEGYRO,
             LwjglGlfwKeycode.SPECIALBTN_VIRTUAL_MOUSE_PAD,
-            LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK,
-            LwjglGlfwKeycode.SPECIALBTN_RPAD -> {
+            LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK -> {
                 specialActionListener?.invoke(glfwKeycode, down)
+                return
+            }
+            LwjglGlfwKeycode.SPECIALBTN_RPAD -> {
+                // R-Pad is strictly a continuous right-stick swipe surface, never a toggle button
                 return
             }
             LwjglGlfwKeycode.GAMEPAD_LT -> {
                 if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
                 sendGamepadAxis(UinputBridge.ABS_Z, if (down) 255 else 0)
+                sendGamepadButton(UinputBridge.BTN_TL2, down)
                 return
             }
             LwjglGlfwKeycode.GAMEPAD_RT -> {
                 if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
                 sendGamepadAxis(UinputBridge.ABS_RZ, if (down) 255 else 0)
+                sendGamepadButton(UinputBridge.BTN_TR2, down)
                 return
             }
         }

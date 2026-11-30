@@ -594,7 +594,12 @@ public class EditControlSideDialog {
         slotBtn.setText(code == 0 ? "UNKNOWN" : LwjglGlfwKeycode.getKeyName(code).toUpperCase(Locale.US));
         slotBtn.setOnClickListener(v -> {
             new VisualBindPickerDialog(context, isOverlayWindow, parentLayout, (selectedCode, label) -> {
-                if (selectedCode == LwjglGlfwKeycode.GAMEPAD_LSTICK || selectedCode == LwjglGlfwKeycode.GAMEPAD_RSTICK) {
+                if (LwjglGlfwKeycode.isWidgetSpawnCode(selectedCode)
+                        && selectedCode != LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED) {
+                    windowHost.dismiss();
+                    return;
+                }
+                if (selectedCode == LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED && parentLayout != null) {
                     windowHost.dismiss();
                     return;
                 }
@@ -625,6 +630,9 @@ public class EditControlSideDialog {
         slotBtn.setText("Fn / Hold Bind: " + keyLabel);
         slotBtn.setOnClickListener(v -> {
             new VisualBindPickerDialog(context, isOverlayWindow, (selectedCode, label) -> {
+                if (LwjglGlfwKeycode.isWidgetSpawnCode(selectedCode)) {
+                    return;
+                }
                 data.secondaryKeycodes[0] = selectedCode;
                 String nextLbl = selectedCode == 0 ? "NONE" : label.toUpperCase(Locale.US);
                 slotBtn.setText("Fn / Hold Bind: " + nextLbl);
@@ -673,6 +681,9 @@ public class EditControlSideDialog {
         });
         bindBtn.setOnClickListener(v -> {
             new VisualBindPickerDialog(context, isOverlayWindow, (code, label) -> {
+                if (LwjglGlfwKeycode.isWidgetSpawnCode(code)) {
+                    return;
+                }
                 int idx = selectedSlice[0];
                 data.radialKeycodes[idx] = code;
                 data.radialLabels[idx] = code == 0 ? "-" : label;

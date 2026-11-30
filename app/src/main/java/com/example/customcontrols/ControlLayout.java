@@ -716,7 +716,27 @@ public class ControlLayout extends FrameLayout {
         mLayout = controls != null ? controls : new CustomControls();
         mLayout.ensureValid();
 
-        for (ControlData data : mLayout.mControlDataList) {
+        java.util.Iterator<ControlData> ctrlIt = mLayout.mControlDataList.iterator();
+        while (ctrlIt.hasNext()) {
+            ControlData data = ctrlIt.next();
+            boolean hasLegacyRPad = false;
+            if (data.keycodes != null) {
+                for (int kc : data.keycodes) {
+                    if (kc == com.example.input.LwjglGlfwKeycode.SPECIALBTN_RPAD) {
+                        hasLegacyRPad = true;
+                        break;
+                    }
+                }
+            }
+            if (hasLegacyRPad) {
+                if (mLayout.rPad == null) {
+                    mLayout.rPad = new CustomControls.RPadConfig();
+                }
+                mLayout.rPad.enabled = true;
+                ControlLayoutManager.INSTANCE.setRPadEnabled(getContext(), true);
+                ctrlIt.remove();
+                continue;
+            }
             ControlButton btn = new ControlButton(getContext(), this, data);
             mButtons.add(btn);
             int wPx = (int) Math.max(24f, data.getWidthPx(getContext()));
@@ -895,6 +915,21 @@ public class ControlLayout extends FrameLayout {
             joy.dynamicX = "0.74 * ${screen_width}";
             joy.dynamicY = "0.48 * ${screen_height}";
             addControlJoystick(joy);
+            notifyLayoutModified();
+            return true;
+        }
+        if (specialCode == com.example.input.LwjglGlfwKeycode.SPECIALBTN_RPAD) {
+            setModifiable(true);
+            ControlLayoutManager.INSTANCE.setRPadEnabled(getContext(), true);
+            if (mLayout != null) {
+                if (mLayout.rPad == null) {
+                    mLayout.rPad = new CustomControls.RPadConfig();
+                }
+                mLayout.rPad.enabled = true;
+            }
+            if (mWindowHost != null) {
+                mWindowHost.onSpecialWidgetRequested(specialCode);
+            }
             notifyLayoutModified();
             return true;
         }

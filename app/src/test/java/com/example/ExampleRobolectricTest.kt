@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.6-new • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.7-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -879,6 +879,8 @@ class ExampleRobolectricTest {
         assertEquals(0x134, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_Y))
         assertEquals(0x136, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_LB))
         assertEquals(0x137, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_RB))
+        assertEquals(0x138, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_LT))
+        assertEquals(0x139, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_RT))
         assertEquals(0x13d, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_L3))
         assertEquals(0x13e, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_R3))
         assertEquals(0x13a, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_SELECT))
@@ -982,6 +984,140 @@ class ExampleRobolectricTest {
             com.example.customcontrols.ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK,
             layout.layout.mJoystickDataList[1].stickMode
         )
+    }
+
+    @Test
+    fun `ai vision produces zero phantom mouse steering on empty background hud lines green lock dot and non-human objects`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setAiAimEnabled(context, true)
+        ControlLayoutManager.setAiAimStrength(context, 5.0f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 120f)
+        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
+        com.example.vision.AiVisionTerminalBus.clearLogs()
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
+
+        val w = 320
+        val h = 180
+        val emptyScene = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Subtle natural sky/wall shading + thin 2px menu border
+                val base = if (y < 90) 110 + (x % 8) else 98 + (x % 6)
+                emptyScene.setPixel(x, y, android.graphics.Color.rgb(base, base, base))
+            }
+        }
+        // Thin 2px HUD outline inside FOV + #69F0AE self-overlay lock dot (should both be ignored!)
+        for (x in 135..185) {
+            emptyScene.setPixel(x, 70, android.graphics.Color.rgb(185, 185, 185))
+            emptyScene.setPixel(x, 110, android.graphics.Color.rgb(185, 185, 185))
+        }
+        for (dy in -4..4) {
+            for (dx in -4..4) {
+                emptyScene.setPixel(175 + dx, 84 + dy, android.graphics.Color.rgb(105, 240, 174))
+            }
+        }
+
+        var phantomHits = 0
+        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { _, _ ->
+            phantomHits++
+        }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+        analyzer.processBitmap(emptyScene)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+        analyzer.processBitmap(emptyScene)
+        emptyScene.recycle()
+
+        assertEquals("Empty scene with HUD outlines and green overlay must not steer cursor", 0, phantomHits)
+        assertFalse(com.example.vision.AiVisionTerminalBus.isTracking.value)
+
+        // Ensure non-human ML Kit categories like "Home good" and "Place" are rejected inside FOV
+        val homeProp = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(145, 70, 175, 110),
+            10,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Home good", 0.92f, 0))
+        )
+        val plantProp = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(140, 75, 165, 105),
+            11,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Plant", 0.88f, 0))
+        )
+        val filtered = analyzer.selectClosestObjectsInFov(
+            objects = listOf(homeProp, plantProp),
+            cropLeft = 0,
+            cropTop = 0,
+            cropW = 320,
+            cropH = 180,
+            mapScaleX = 1.0f,
+            mapScaleY = 1.0f,
+            centerX = 160f,
+            centerY = 90f,
+            fovRadiusScaled = 90f,
+            sourceWidth = 320,
+            sourceHeight = 180,
+            teamFilterEnabled = false
+        )
+        assertTrue("Non-human scenery categories must be ignored", filtered.isEmpty())
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
+    }
+
+    @Test
+    fun `rpad view streams right stick deltas on play mode swipe without toggle and resets on lift`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setRPadSensitivity(context, 1.0f)
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(400, 300)
+        val pad = com.example.overlay.RPadView(context, wm, params)
+        pad.layout(0, 0, 400, 300)
+        pad.isEditMode = false
+
+        val events = mutableListOf<Pair<Int, Int>>()
+        pad.onRightStickDelta = { rx, ry -> events.add(rx to ry) }
+
+        val down = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, 100f, 100f, 0)
+        pad.dispatchTouchEvent(down)
+        down.recycle()
+
+        // Move past 3px slop to initialize anchor, then slide +6px X, -4px Y
+        val moveSlop = MotionEvent.obtain(0L, 16L, MotionEvent.ACTION_MOVE, 104f, 100f, 0)
+        pad.dispatchTouchEvent(moveSlop)
+        moveSlop.recycle()
+
+        val moveSlide = MotionEvent.obtain(0L, 24L, MotionEvent.ACTION_MOVE, 110f, 96f, 0)
+        pad.dispatchTouchEvent(moveSlide)
+        moveSlide.recycle()
+
+        assertTrue("Expected continuous right stick motion delta", events.isNotEmpty())
+        assertTrue(events.last().first > 0 && events.last().second < 0)
+
+        val up = MotionEvent.obtain(0L, 32L, MotionEvent.ACTION_UP, 110f, 96f, 0)
+        pad.dispatchTouchEvent(up)
+        up.recycle()
+
+        assertEquals(0 to 0, events.last())
+        assertFalse(pad.isClickable)
+    }
+
+    @Test
+    fun `control layout strips legacy rpad toggle button from saved preset while enabling rpad surface`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val layout = ControlLayout(context)
+        layout.layout(0, 0, 1920, 1080)
+
+        val legacyPreset = ControlLayoutManager.createBlankCanvasPreset()
+        legacyPreset.mControlDataList.add(
+            com.example.customcontrols.ControlData(
+                "R-Pad",
+                intArrayOf(LwjglGlfwKeycode.SPECIALBTN_RPAD, 0, 0, 0),
+                "0.60 * \${screen_width}",
+                "0.40 * \${screen_height}",
+                120f,
+                120f
+            )
+        )
+        layout.loadLayout(legacyPreset)
+
+        assertTrue("Legacy R-Pad ControlButton must be stripped", layout.layout.mControlDataList.isEmpty())
+        assertTrue("R-Pad swipe surface config must be enabled instead", layout.layout.rPad.enabled)
     }
 }
 

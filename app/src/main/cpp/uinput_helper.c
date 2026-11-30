@@ -34,6 +34,12 @@
 #ifndef BTN_TR
 #define BTN_TR 0x137
 #endif
+#ifndef BTN_TL2
+#define BTN_TL2 0x138
+#endif
+#ifndef BTN_TR2
+#define BTN_TR2 0x139
+#endif
 #ifndef BTN_SELECT
 #define BTN_SELECT 0x13a
 #endif
@@ -302,19 +308,20 @@ Java_com_example_input_UinputBridge_nativeOpenGamepadUinput(JNIEnv *env, jclass 
         return -err;
     }
 
-    /* Gamepad buttons (Xbox + PlayStation + D-Pad + System) */
+    /* Gamepad buttons (Xbox 360 / Android Generic.kl compatible; omit BTN_TOUCH to prevent touch misclassification) */
     ioctl(fd, UI_SET_KEYBIT, BTN_SOUTH);
     ioctl(fd, UI_SET_KEYBIT, BTN_EAST);
     ioctl(fd, UI_SET_KEYBIT, BTN_NORTH);
     ioctl(fd, UI_SET_KEYBIT, BTN_WEST);
     ioctl(fd, UI_SET_KEYBIT, BTN_TL);
     ioctl(fd, UI_SET_KEYBIT, BTN_TR);
+    ioctl(fd, UI_SET_KEYBIT, BTN_TL2);
+    ioctl(fd, UI_SET_KEYBIT, BTN_TR2);
     ioctl(fd, UI_SET_KEYBIT, BTN_SELECT);
     ioctl(fd, UI_SET_KEYBIT, BTN_START);
     ioctl(fd, UI_SET_KEYBIT, BTN_MODE);
     ioctl(fd, UI_SET_KEYBIT, BTN_THUMBL);
     ioctl(fd, UI_SET_KEYBIT, BTN_THUMBR);
-    ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH);
     ioctl(fd, UI_SET_KEYBIT, BTN_DPAD_UP);
     ioctl(fd, UI_SET_KEYBIT, BTN_DPAD_DOWN);
     ioctl(fd, UI_SET_KEYBIT, BTN_DPAD_LEFT);
@@ -333,38 +340,96 @@ Java_com_example_input_UinputBridge_nativeOpenGamepadUinput(JNIEnv *env, jclass 
     ioctl(fd, UI_SET_ABSBIT, ABS_HAT0X);
     ioctl(fd, UI_SET_ABSBIT, ABS_HAT0Y);
 
-    /* uinput_user_dev universally sets absmin/absmax/absflat/absfuzz on Android/Linux kernels */
-    struct uinput_user_dev uidev;
-    memset(&uidev, 0, sizeof(uidev));
-    snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "SwiftKeyM-VirtualGamepad");
-    uidev.id.bustype = BUS_USB;
-    uidev.id.vendor = 0x1234;
-    uidev.id.product = 0x567A;
-    uidev.id.version = 1;
+    int setup_ok = 0;
+#if defined(UI_DEV_SETUP) && defined(UI_ABS_SETUP)
+    struct uinput_setup usetup;
+    memset(&usetup, 0, sizeof(usetup));
+    usetup.id.bustype = BUS_USB;
+    usetup.id.vendor = 0x045e;
+    usetup.id.product = 0x028e;
+    usetup.id.version = 0x0110;
+    snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "Microsoft X-Box 360 pad");
 
-    int stickAxes[4] = {ABS_X, ABS_Y, ABS_RX, ABS_RY};
-    for (int i = 0; i < 4; i++) {
-        int a = stickAxes[i];
-        uidev.absmin[a] = -32768;
-        uidev.absmax[a] = 32767;
-        uidev.absflat[a] = 128;
-        uidev.absfuzz[a] = 16;
+    if (ioctl(fd, UI_DEV_SETUP, &usetup) >= 0) {
+        int abs_ok = 1;
+        int stickAxes[4] = {ABS_X, ABS_Y, ABS_RX, ABS_RY};
+        for (int i = 0; i < 4; i++) {
+            struct uinput_abs_setup abs_setup;
+            memset(&abs_setup, 0, sizeof(abs_setup));
+            abs_setup.code = (uint16_t) stickAxes[i];
+            abs_setup.absinfo.minimum = -32768;
+            abs_setup.absinfo.maximum = 32767;
+            abs_setup.absinfo.flat = 128;
+            abs_setup.absinfo.fuzz = 16;
+            if (ioctl(fd, UI_ABS_SETUP, &abs_setup) < 0) {
+                abs_ok = 0;
+                break;
+            }
+        }
+        int triggerAxes[2] = {ABS_Z, ABS_RZ};
+        for (int i = 0; i < 2 && abs_ok; i++) {
+            struct uinput_abs_setup abs_setup;
+            memset(&abs_setup, 0, sizeof(abs_setup));
+            abs_setup.code = (uint16_t) triggerAxes[i];
+            abs_setup.absinfo.minimum = 0;
+            abs_setup.absinfo.maximum = 255;
+            if (ioctl(fd, UI_ABS_SETUP, &abs_setup) < 0) {
+                abs_ok = 0;
+                break;
+            }
+        }
+        int hatAxes[2] = {ABS_HAT0X, ABS_HAT0Y};
+        for (int i = 0; i < 2 && abs_ok; i++) {
+            struct uinput_abs_setup abs_setup;
+            memset(&abs_setup, 0, sizeof(abs_setup));
+            abs_setup.code = (uint16_t) hatAxes[i];
+            abs_setup.absinfo.minimum = -1;
+            abs_setup.absinfo.maximum = 1;
+            if (ioctl(fd, UI_ABS_SETUP, &abs_setup) < 0) {
+                abs_ok = 0;
+                break;
+            }
+        }
+        if (abs_ok) {
+            setup_ok = 1;
+        }
     }
+#endif
 
-    uidev.absmin[ABS_Z] = 0;
-    uidev.absmax[ABS_Z] = 255;
-    uidev.absmin[ABS_RZ] = 0;
-    uidev.absmax[ABS_RZ] = 255;
+    if (!setup_ok) {
+        /* Fallback for older kernels without UI_ABS_SETUP */
+        struct uinput_user_dev uidev;
+        memset(&uidev, 0, sizeof(uidev));
+        snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "Microsoft X-Box 360 pad");
+        uidev.id.bustype = BUS_USB;
+        uidev.id.vendor = 0x045e;
+        uidev.id.product = 0x028e;
+        uidev.id.version = 0x0110;
 
-    uidev.absmin[ABS_HAT0X] = -1;
-    uidev.absmax[ABS_HAT0X] = 1;
-    uidev.absmin[ABS_HAT0Y] = -1;
-    uidev.absmax[ABS_HAT0Y] = 1;
+        int stickAxes[4] = {ABS_X, ABS_Y, ABS_RX, ABS_RY};
+        for (int i = 0; i < 4; i++) {
+            int a = stickAxes[i];
+            uidev.absmin[a] = -32768;
+            uidev.absmax[a] = 32767;
+            uidev.absflat[a] = 128;
+            uidev.absfuzz[a] = 16;
+        }
 
-    if (write(fd, &uidev, sizeof(uidev)) != (ssize_t) sizeof(uidev)) {
-        int err = errno;
-        close(fd);
-        return -err;
+        uidev.absmin[ABS_Z] = 0;
+        uidev.absmax[ABS_Z] = 255;
+        uidev.absmin[ABS_RZ] = 0;
+        uidev.absmax[ABS_RZ] = 255;
+
+        uidev.absmin[ABS_HAT0X] = -1;
+        uidev.absmax[ABS_HAT0X] = 1;
+        uidev.absmin[ABS_HAT0Y] = -1;
+        uidev.absmax[ABS_HAT0Y] = 1;
+
+        if (write(fd, &uidev, sizeof(uidev)) != (ssize_t) sizeof(uidev)) {
+            int err = errno;
+            close(fd);
+            return -err;
+        }
     }
 
     if (ioctl(fd, UI_DEV_CREATE) < 0) {

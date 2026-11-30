@@ -154,7 +154,8 @@ class AiAimVisionAnalyzer(
         val method: String,
         val timestampMs: Long,
         val distToCrosshair: Float = 0f,
-        val estimatedDistanceM: Int = 0
+        val estimatedDistanceM: Int = 0,
+        val hasExplicitPersonLabel: Boolean = true
     )
 
     private data class ResolvedTarget(
@@ -383,7 +384,7 @@ class AiAimVisionAnalyzer(
             }
         }
         val outerMotionAvg = if (outerMotionSamples > 0) outerMotionSum.toFloat() / outerMotionSamples else 99f
-        val cameraSteady = motionValid && outerMotionAvg < 16.5f
+        val cameraSteady = motionValid && outerMotionAvg < 8.0f
 
         val step = if (scanR > 76) 2 else 1
 
@@ -469,13 +470,12 @@ class AiAimVisionAnalyzer(
         val fallbackLuma = (fallbackR * 30 + fallbackG * 59 + fallbackB * 11) / 100
 
         val reticleMaskRadiusSq = max(4.5f, 12f * captureScale).let { it * it }
-        // Neutralize centered pure-white crosshair reticle pixels in lumaBuffer so they never bleed into
-        // flank/gradient filters of adjacent pixels.
-        val reticleMaskPad = sqrt(reticleMaskRadiusSq).toInt() + 2
-        val rMinY = (centerY - reticleMaskPad).toInt().coerceAtLeast(lumaMinY)
-        val rMaxY = (centerY + reticleMaskPad).toInt().coerceAtMost(lumaMaxY)
-        val rMinX = (centerX - reticleMaskPad).toInt().coerceAtLeast(lumaMinX)
-        val rMaxX = (centerX + reticleMaskPad).toInt().coerceAtMost(lumaMaxX)
+        // Neutralize centered pure-white crosshair reticle AND #69F0AE self-overlay lock ring/dot pixels
+        // inside the FOV so they never leak into contrast or gradient filters.
+        val rMinY = minY.coerceAtLeast(lumaMinY)
+        val rMaxY = maxY.coerceAtMost(lumaMaxY)
+        val rMinX = minX.coerceAtLeast(lumaMinX)
+        val rMaxX = maxX.coerceAtMost(lumaMaxX)
         for (yy in rMinY..rMaxY) {
             val dy = yy - centerY
             val dySq = dy * dy
@@ -484,12 +484,14 @@ class AiAimVisionAnalyzer(
             val neutralL = if (rowHasBg[rowIdx]) rowBgLuma[rowIdx] else fallbackLuma
             for (xx in rMinX..rMaxX) {
                 val dx = xx - centerX
-                if (dx * dx + dySq <= reticleMaskRadiusSq) {
+                val distSq = dx * dx + dySq
+                if (distSq <= innerScanRadiusSq) {
                     val px = pixelBuffer[rowOff + xx]
                     val r = (px shr 16) and 0xFF
                     val g = (px shr 8) and 0xFF
                     val b = px and 0xFF
-                    if (r > 220 && g > 220 && b > 220) {
+                    val isCenterReticle = distSq <= reticleMaskRadiusSq && r > 220 && g > 220 && b > 220
+                    if (isCenterReticle || isSelfOverlayGreen(r, g, b)) {
                         lumaBuffer[rowOff + xx] = neutralL
                     }
                 }
@@ -534,7 +536,8 @@ class AiAimVisionAnalyzer(
                     val b = px and 0xFF
 
                     val isWhiteReticlePixel = distSq <= reticleMaskRadiusSq && r > 220 && g > 220 && b > 220
-                    if (!isWhiteReticlePixel) {
+                    val isSelfLockOverlay = isSelfOverlayGreen(r, g, b)
+                    if (!isWhiteReticlePixel && !isSelfLockOverlay) {
                         insideSampleCount++
                         val luma = lumaBuffer[rowOff + x]
                         val isRedEnemyCue = isHostileRedAccent(r, g, b)
@@ -555,10 +558,10 @@ class AiAimVisionAnalyzer(
                         val gradMag = gradH + gradV
 
                         val isMotionCue = cameraSteady &&
-                            abs(luma - prevFovLuma[prevOff + (x - minX)]) >= 18
+                            abs(luma - prevFovLuma[prevOff + (x - minX)]) >= 26
 
-                        val isRowContrast = rowColorDiff >= 52 || rowLumaDiff >= 22
-                        val isSilhouetteEdge = flankContrast >= 22 && gradMag >= 14
+                        val isRowContrast = rowColorDiff >= 78 || rowLumaDiff >= 34
+                        val isSilhouetteEdge = flankContrast >= 32 && gradMag >= 22
                         val isFg = isRedEnemyCue || isRowContrast || isSilhouetteEdge || isMotionCue
 
                         if (isFg) {
@@ -626,19 +629,29 @@ class AiAimVisionAnalyzer(
         val resolvedCandidates = ArrayList<ResolvedTarget>(16)
         var teammatesSkipped = 0
 
-        // Reject completely blown-out flashbang / uniform fog (>88% FOV saturated AND no AI hits)
+        // Reject completely blown-out flashbang / uniform fog (>72% FOV saturated)
         val fgRatio = foregroundCount.toFloat() / max(1, insideSampleCount).toFloat()
-        if (fgRatio <= 0.88f) {
-            val minClusterPixels = if (fovRadiusScaled < 28f) 4 else 6
+        if (fgRatio <= 0.72f) {
+            val minClusterPixels = if (fovRadiusScaled < 28f) 10 else 18
             for (box in candidates) {
                 if (box.pixelCount < minClusterPixels) continue
-                // Skip overly wide thin horizontal HUD bars
-                if (box.width > fovRadiusScaled * 1.48f && box.height <= 5) continue
+                // Skip overly wide thin horizontal HUD bars or flat scenery edges
+                if (box.width > fovRadiusScaled * 1.48f && box.height <= 8) continue
+                if (box.height < 12) continue
+                if (box.width >= fovRadiusScaled * 1.68f && box.height >= fovRadiusScaled * 1.55f) continue
+                val approxSampledArea = max(1f, (box.width.toFloat() / step) * (box.height.toFloat() / step))
+                val fillRatio = box.pixelCount.toFloat() / approxSampledArea
+                if (fillRatio < 0.30f && box.redAccentCount < 4) continue
+                if (box.height < (box.width * 0.72f).roundToInt() && box.redAccentCount < 4) continue
+                if (box.redAccentCount < 4 && box.motionHits < 4) {
+                    // Require cohesive upright humanoid silhouette density when relying solely on CV contrast
+                    if (box.pixelCount < 28 || box.height < 18 || fillRatio < 0.36f) continue
+                }
                 // Skip bottom-corner gun barrel clinging solely to lower edge
                 if (box.maxY >= centerY + fovRadiusScaled * 0.78f &&
                     box.minY >= centerY + fovRadiusScaled * 0.32f &&
                     box.width >= fovRadiusScaled * 0.56f &&
-                    box.redAccentCount < 3
+                    box.redAccentCount < 4
                 ) {
                     continue
                 }
@@ -751,7 +764,7 @@ class AiAimVisionAnalyzer(
                         label = "Person Locked (AI Vision)",
                         estimatedDistanceM = mergedDistM
                     )
-                } else {
+                } else if (ot.hasExplicitPersonLabel) {
                     resolvedCandidates.add(
                         ResolvedTarget(
                             x = ot.x,
@@ -847,28 +860,28 @@ class AiAimVisionAnalyzer(
         val screenDy = (rawDy / captureScale) * calScaleY + calOffY
         val screenDist = hypot(screenDx.toDouble(), screenDy.toDouble()).toFloat()
 
-        val deadzoneScreenPx = 2.5f
+        val deadzoneScreenPx = 3.5f
         var steerX = 0f
         var steerY = 0f
 
         if (screenDist > deadzoneScreenPx) {
             // Strength scale: Low = 0.5, Med = 1.0, High = 5.0 (max), scaled smoothly by elapsed nanoTime dtSec
             val dtVelocityScale = (dtSec / 0.032f).coerceIn(0.45f, 1.85f)
-            val gain = strength * 0.14f * dtVelocityScale
-            val maxStep = strength * 11.0f * dtVelocityScale
+            val gain = strength * 0.085f * dtVelocityScale
+            val maxStep = strength * 6.5f * dtVelocityScale
             val falloff = (1.0f - (chosen.distToCrosshair / (fovRadiusScaled * 2.0f))).coerceIn(0.55f, 1.0f)
-            val limitX = max(abs(screenDx) * 0.72f, 1.2f).coerceAtMost(maxStep)
-            val limitY = max(abs(screenDy) * 0.72f, 1.2f).coerceAtMost(maxStep)
+            val limitX = max(abs(screenDx) * 0.65f, 1.0f).coerceAtMost(maxStep)
+            val limitY = max(abs(screenDy) * 0.65f, 1.0f).coerceAtMost(maxStep)
 
             steerX = (screenDx * gain * falloff).coerceIn(-limitX, limitX)
             steerY = (screenDy * gain * falloff).coerceIn(-limitY, limitY)
 
-            // Prevent sub-pixel stall when target is visibly off-center
-            if (abs(screenDx) >= 3.5f && abs(steerX) < 0.55f) {
-                steerX = sign(screenDx) * min(0.75f, abs(screenDx) * 0.18f * strength.coerceAtLeast(0.5f))
+            // Prevent sub-pixel stall only when visibly off-center
+            if (abs(screenDx) >= 5.0f && abs(steerX) < 0.35f) {
+                steerX = sign(screenDx) * min(0.50f, abs(screenDx) * 0.14f * strength.coerceAtLeast(0.5f))
             }
-            if (abs(screenDy) >= 3.5f && abs(steerY) < 0.45f) {
-                steerY = sign(screenDy) * min(0.65f, abs(screenDy) * 0.16f * strength.coerceAtLeast(0.5f))
+            if (abs(screenDy) >= 5.0f && abs(steerY) < 0.30f) {
+                steerY = sign(screenDy) * min(0.45f, abs(screenDy) * 0.12f * strength.coerceAtLeast(0.5f))
             }
 
             if (abs(steerX) >= 0.05f || abs(steerY) >= 0.05f) {
@@ -968,32 +981,40 @@ class AiAimVisionAnalyzer(
                     val rh = pose.getPoseLandmark(PoseLandmark.RIGHT_HIP)
 
                     val aimPoint = when {
-                        ls != null && rs != null && ls.inFrameLikelihood > 0.38f && rs.inFrameLikelihood > 0.38f -> {
+                        ls != null && rs != null &&
+                            ls.inFrameLikelihood > 0.56f && rs.inFrameLikelihood > 0.56f &&
+                            abs(ls.position.x - rs.position.x) * mapScaleX >= 6f -> {
                             val midX = (ls.position.x + rs.position.x) * 0.5f
                             val shoulderY = (ls.position.y + rs.position.y) * 0.5f
-                            val midY = if (nose != null && nose.inFrameLikelihood > 0.40f) {
+                            val midY = if (nose != null && nose.inFrameLikelihood > 0.52f) {
                                 (nose.position.y * 0.32f) + (shoulderY * 0.68f)
                             } else {
                                 shoulderY
                             }
                             Triple(midX, midY, ((ls.inFrameLikelihood + rs.inFrameLikelihood) * 50f).roundToInt())
                         }
-                        nose != null && nose.inFrameLikelihood > 0.42f -> {
+                        nose != null && nose.inFrameLikelihood > 0.65f && (
+                            (le != null && le.inFrameLikelihood > 0.45f) ||
+                                (re != null && re.inFrameLikelihood > 0.45f) ||
+                                (ls != null && ls.inFrameLikelihood > 0.45f) ||
+                                (rs != null && rs.inFrameLikelihood > 0.45f)
+                            ) -> {
                             Triple(nose.position.x, nose.position.y + 10f, (nose.inFrameLikelihood * 100f).roundToInt())
                         }
-                        le != null && re != null && le.inFrameLikelihood > 0.42f && re.inFrameLikelihood > 0.42f -> {
+                        le != null && re != null &&
+                            le.inFrameLikelihood > 0.62f && re.inFrameLikelihood > 0.62f -> {
                             Triple(
                                 (le.position.x + re.position.x) * 0.5f,
                                 (le.position.y + re.position.y) * 0.5f + 12f,
                                 ((le.inFrameLikelihood + re.inFrameLikelihood) * 50f).roundToInt()
                             )
                         }
-                        ls != null && ls.inFrameLikelihood > 0.45f -> {
-                            val ax = if (lh != null && lh.inFrameLikelihood > 0.35f) (ls.position.x + lh.position.x) * 0.5f else ls.position.x
+                        ls != null && ls.inFrameLikelihood > 0.65f && lh != null && lh.inFrameLikelihood > 0.50f -> {
+                            val ax = (ls.position.x + lh.position.x) * 0.5f
                             Triple(ax, ls.position.y, (ls.inFrameLikelihood * 100f).roundToInt())
                         }
-                        rs != null && rs.inFrameLikelihood > 0.45f -> {
-                            val ax = if (rh != null && rh.inFrameLikelihood > 0.35f) (rs.position.x + rh.position.x) * 0.5f else rs.position.x
+                        rs != null && rs.inFrameLikelihood > 0.65f && rh != null && rh.inFrameLikelihood > 0.50f -> {
+                            val ax = (rs.position.x + rh.position.x) * 0.5f
                             Triple(ax, rs.position.y, (rs.inFrameLikelihood * 100f).roundToInt())
                         }
                         else -> null
@@ -1184,6 +1205,28 @@ class AiAimVisionAnalyzer(
                 continue
             }
 
+            val labels = obj.labels
+            val hasRejectedCategory = labels.any { lbl ->
+                val t = lbl.text.lowercase(Locale.US)
+                (t.contains("home") || t.contains("food") || t.contains("plant") || t.contains("place")) &&
+                    lbl.confidence >= 0.35f
+            }
+            if (hasRejectedCategory) continue
+
+            val personConf = labels.firstOrNull { lbl ->
+                val t = lbl.text.lowercase(Locale.US)
+                t.contains("person") || t.contains("fashion")
+            }?.confidence
+
+            val isUprightTrackedCandidate = labels.isEmpty() &&
+                obj.trackingId != null &&
+                bh >= bw * 1.15f &&
+                bh >= 20f
+
+            if (personConf == null && !isUprightTrackedCandidate) {
+                continue
+            }
+
             val refH = sourceHeight * 0.22f
             val estMeters = ((refH * 10f) / max(6f, bh)).roundToInt().coerceIn(3, 200)
             if (estMeters > maxTargetDistanceMeters) {
@@ -1213,16 +1256,17 @@ class AiAimVisionAnalyzer(
                     pixelBuffer.size == sourceWidth * sourceHeight &&
                     hasTeammateGuideAboveOrAround(pixelBuffer, sourceWidth, sourceHeight, boxCheck)
                 if (!isTeammate) {
-                    val topConf = obj.labels.maxOfOrNull { it.confidence } ?: 0.74f
+                    val topConf = personConf ?: 0.58f
                     out.add(
                         CachedAiTarget(
                             x = aimX,
                             y = aimY,
-                            confidencePct = (topConf * 100f).roundToInt().coerceIn(60, 98),
+                            confidencePct = (topConf * 100f).roundToInt().coerceIn(58, 98),
                             method = "ML-OBJ",
                             timestampMs = nowMs,
                             distToCrosshair = dist,
-                            estimatedDistanceM = estMeters
+                            estimatedDistanceM = estMeters,
+                            hasExplicitPersonLabel = personConf != null
                         )
                     )
                 }
@@ -1277,7 +1321,11 @@ class AiAimVisionAnalyzer(
     }
 
     private fun isHostileRedAccent(r: Int, g: Int, b: Int): Boolean {
-        return r >= 155 && (r - g) >= 55 && (r - b) >= 55 && g <= 120 && b <= 120
+        return r >= 165 && (r - g) >= 65 && (r - b) >= 65 && g <= 110 && b <= 110
+    }
+
+    private fun isSelfOverlayGreen(r: Int, g: Int, b: Int): Boolean {
+        return r in 70..145 && g >= 195 && b in 135..215 && (g - r) >= 65 && (g - b) >= 20
     }
 
     private fun hasTeammateGuideAboveOrAround(

@@ -27,6 +27,8 @@ public final class UinputBridge {
     public static final int BTN_WEST = 0x134;   // Linux BTN_Y (0x134) -> Android BUTTON_Y
     public static final int BTN_TL = 0x136;     // LB / L1
     public static final int BTN_TR = 0x137;     // RB / R1
+    public static final int BTN_TL2 = 0x138;    // LT / L2 digital trigger
+    public static final int BTN_TR2 = 0x139;    // RT / R2 digital trigger
     public static final int BTN_SELECT = 0x13a; // Select / View
     public static final int BTN_START = 0x13b;  // Menu / Start
     public static final int BTN_MODE = 0x13c;   // Home / Xbox Guide
@@ -194,6 +196,8 @@ public final class UinputBridge {
             case LwjglGlfwKeycode.GAMEPAD_Y: return BTN_WEST;
             case LwjglGlfwKeycode.GAMEPAD_LB: return BTN_TL;
             case LwjglGlfwKeycode.GAMEPAD_RB: return BTN_TR;
+            case LwjglGlfwKeycode.GAMEPAD_LT: return BTN_TL2;
+            case LwjglGlfwKeycode.GAMEPAD_RT: return BTN_TR2;
             case LwjglGlfwKeycode.GAMEPAD_DPAD_UP: return BTN_DPAD_UP;
             case LwjglGlfwKeycode.GAMEPAD_DPAD_DOWN: return BTN_DPAD_DOWN;
             case LwjglGlfwKeycode.GAMEPAD_DPAD_LEFT: return BTN_DPAD_LEFT;
