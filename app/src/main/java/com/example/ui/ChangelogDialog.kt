@@ -59,8 +59,26 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.8-news",
+        tag = "Latest Pro Controller & Anti-Recoil Engine Update",
+        items = listOf(
+            "[ADDITIONS] Gamepad / Controller Anti-Recoil Engine (ABS_RX / ABS_RY): Full 3-stage anti-recoil (Early 0–350ms, Mid 350–1200ms, Late 1200ms+) working natively in Gamepad mode on virtual right stick axes, with weapon slot G1/G2 profiles, horizontal drift compensation, ADS-Only trigger gating, adjustable 0.2x–2.0x strength multiplier, additive R-Pad blending, and immediate zero stick drift reset on RT/MB1 lift.",
+            "[ADDITIONS] Analog Deadzone Compensation (\"Anti-Deadzone\" 0%–25%): Eliminates controller stick slop and dead zones for ultra-crisp response.",
+            "[ADDITIONS] Custom Right-Stick Response Curves (Standard, Linear, Dynamic): Choose precise aiming curves tailored for competitive FPS tracking.",
+            "[ADDITIONS] Hair-Trigger Mode (LT/RT Instant 255 Snap): Instantly registers full trigger actuation at the slightest pull for zero latency firing.",
+            "[ADDITIONS] RT Rapid-Fire Burst Mode (Turbo RT + CPS Slider 4–15): Automatically pulses semi-automatic weapons at configurable clicks per second.",
+            "[ADDITIONS] ADS Micro-Strafe Assist: Oscillates left stick ABS_X ±15% every 220ms when aiming down sights and movement stick is idle.",
+            "[ADDITIONS] Auto-Drop-Shot & Crouch-Strafe Combat Fire: Automatically drops to prone or crouch-strafes the moment you engage firing.",
+            "[ADDITIONS] Dual-Stage Left Stick Walk vs Tactical Sprint Ring: Inner 60% = 50% walk speed, outer 85%+ = 100% sprint + automatic L3 tactical sprint pulse.",
+            "[ADDITIONS] Bumper-Jumper & Tactical Paddle Quick-Swap: Instantly remap controller layouts between Default, Tactical, and Bumper Jumper.",
+            "[ADDITIONS] Virtual Controller Rumble Feedback (EV_FF -> Phone Haptics): Forwards in-game force-feedback rumble events directly to device haptic vibration motors.",
+            "[CHANGES] Expanded Cogwheel Gear Menu & Floating Controls: Added comprehensive pro-controller settings drawer with intuitive toggles and fine-tuned sliders.",
+            "[FIXES] uinput Force Feedback Capabilities: Enabled EV_FF and FF_RUMBLE bits on virtual gamepad uinput device descriptors."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.7-fixed",
-        tag = "Latest Hotfix Release",
+        tag = "Previous Hotfix Release",
         items = listOf(
             "[FIXES] AI Aim Assist Phantom Cursor Movement: Fixed mouse cursor snapping/moving wildly when no enemy is on screen by masking #69F0AE self-overlay lock rings, tightening CV foreground contrast/density gates, rejecting non-human ML Kit categories (Home good / Food / Plant / Place), and requiring corroborated ML Pose landmarks.",
             "[FIXES] R-Pad Swipe Surface Toggle & Play-Mode Visibility Bug: Fixed R-Pad acting like a visible \"R-Pad Swipe Surface ON/OFF\" toggle button—R-Pad is now 100% transparent with zero border/text in Play Mode, attaches a continuous OnTouchListener with 3px touch slop + 16ms zero-drift center reset, and auto-migrates any legacy R-Pad button.",

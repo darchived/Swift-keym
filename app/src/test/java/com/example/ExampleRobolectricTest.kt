@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.7-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.8-news • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -1118,6 +1118,44 @@ class ExampleRobolectricTest {
 
         assertTrue("Legacy R-Pad ControlButton must be stripped", layout.layout.mControlDataList.isEmpty())
         assertTrue("R-Pad swipe surface config must be enabled instead", layout.layout.rPad.enabled)
+    }
+
+    @Test
+    fun `pro controller and gamepad anti recoil preferences persist and clamp properly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        ControlLayoutManager.setGpRecoilMult(context, 1.5f)
+        assertEquals(1.5f, ControlLayoutManager.getGpRecoilMult(context), 0.01f)
+
+        ControlLayoutManager.setGpAntiDeadzone(context, 0.12f)
+        assertEquals(0.12f, ControlLayoutManager.getGpAntiDeadzone(context), 0.01f)
+
+        ControlLayoutManager.setGpResponseCurve(context, 2)
+        assertEquals(2, ControlLayoutManager.getGpResponseCurve(context))
+
+        ControlLayoutManager.setGpHairTriggerEnabled(context, true)
+        assertTrue(ControlLayoutManager.isGpHairTriggerEnabled(context))
+
+        ControlLayoutManager.setGpTurboRtEnabled(context, true)
+        assertTrue(ControlLayoutManager.isGpTurboRtEnabled(context))
+
+        ControlLayoutManager.setGpTurboCps(context, 12)
+        assertEquals(12, ControlLayoutManager.getGpTurboCps(context))
+
+        ControlLayoutManager.setGpAdsMicroStrafeEnabled(context, true)
+        assertTrue(ControlLayoutManager.isGpAdsMicroStrafeEnabled(context))
+
+        ControlLayoutManager.setGpCombatFireMode(context, 1)
+        assertEquals(1, ControlLayoutManager.getGpCombatFireMode(context))
+
+        ControlLayoutManager.setGpDualStageWalkEnabled(context, true)
+        assertTrue(ControlLayoutManager.isGpDualStageWalkEnabled(context))
+
+        ControlLayoutManager.setGpButtonLayout(context, 1)
+        assertEquals(1, ControlLayoutManager.getGpButtonLayout(context))
+
+        ControlLayoutManager.setGpRumbleFeedbackEnabled(context, false)
+        assertFalse(ControlLayoutManager.isGpRumbleFeedbackEnabled(context))
     }
 }
 

@@ -7,6 +7,10 @@ import java.io.StringWriter
 
 class SwiftKeyMApp : Application() {
 
+    init {
+        instance = this
+    }
+
     override fun onCreate() {
         super.onCreate()
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -20,5 +24,11 @@ class SwiftKeyMApp : Application() {
             }
             defaultHandler?.uncaughtException(thread, throwable)
         }
+    }
+
+    companion object {
+        @JvmStatic
+        lateinit var instance: SwiftKeyMApp
+            private set
     }
 }

@@ -90,6 +90,17 @@ object ControlLayoutManager {
     private const val KEY_RPAD_Y_PCT = "r_pad_y_pct"
     private const val KEY_RPAD_W_DP = "r_pad_w_dp"
     private const val KEY_RPAD_H_DP = "r_pad_h_dp"
+    private const val KEY_GP_RECOIL_MULT = "gp_recoil_multiplier"
+    private const val KEY_GP_ANTI_DEADZONE = "gp_anti_deadzone"
+    private const val KEY_GP_RESPONSE_CURVE = "gp_response_curve"
+    private const val KEY_GP_HAIR_TRIGGER = "gp_hair_trigger_enabled"
+    private const val KEY_GP_TURBO_RT = "gp_turbo_rt_enabled"
+    private const val KEY_GP_TURBO_CPS = "gp_turbo_cps"
+    private const val KEY_GP_ADS_MICRO_STRAFE = "gp_ads_micro_strafe_enabled"
+    private const val KEY_GP_COMBAT_FIRE_MODE = "gp_combat_fire_mode"
+    private const val KEY_GP_DUAL_STAGE_WALK = "gp_dual_stage_walk_enabled"
+    private const val KEY_GP_BUTTON_LAYOUT = "gp_button_layout"
+    private const val KEY_GP_RUMBLE_FEEDBACK = "gp_rumble_feedback_enabled"
     private const val DIR_CONTROLMAP = "controlmap"
     private const val DIR_ICONS = "control_icons"
 
@@ -757,6 +768,61 @@ object ControlLayoutManager {
         setRPadSensitivity(context, cfg.sensitivity)
         setRPadGeometry(context, cfg.xPct, cfg.yPct, cfg.wDp, cfg.hDp)
     }
+
+    fun getGpRecoilMult(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat(KEY_GP_RECOIL_MULT, 1.0f).coerceIn(0.2f, 2.0f)
+    fun setGpRecoilMult(context: Context, v: Float) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putFloat(KEY_GP_RECOIL_MULT, v.coerceIn(0.2f, 2.0f)).apply()
+
+    fun getGpAntiDeadzone(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat(KEY_GP_ANTI_DEADZONE, 0.05f).coerceIn(0.0f, 0.25f)
+    fun setGpAntiDeadzone(context: Context, v: Float) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putFloat(KEY_GP_ANTI_DEADZONE, v.coerceIn(0.0f, 0.25f)).apply()
+
+    fun getGpResponseCurve(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_RESPONSE_CURVE, 0).coerceIn(0, 2)
+    fun setGpResponseCurve(context: Context, v: Int) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_RESPONSE_CURVE, v.coerceIn(0, 2)).apply()
+
+    fun isGpHairTriggerEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_HAIR_TRIGGER, false)
+    fun setGpHairTriggerEnabled(context: Context, v: Boolean) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_HAIR_TRIGGER, v).apply()
+
+    fun isGpTurboRtEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_TURBO_RT, false)
+    fun setGpTurboRtEnabled(context: Context, v: Boolean) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_TURBO_RT, v).apply()
+
+    fun getGpTurboCps(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_TURBO_CPS, 10).coerceIn(4, 15)
+    fun setGpTurboCps(context: Context, v: Int) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_TURBO_CPS, v.coerceIn(4, 15)).apply()
+
+    fun isGpAdsMicroStrafeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_ADS_MICRO_STRAFE, false)
+    fun setGpAdsMicroStrafeEnabled(context: Context, v: Boolean) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_ADS_MICRO_STRAFE, v).apply()
+
+    fun getGpCombatFireMode(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_COMBAT_FIRE_MODE, 0).coerceIn(0, 2)
+    fun setGpCombatFireMode(context: Context, v: Int) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_COMBAT_FIRE_MODE, v.coerceIn(0, 2)).apply()
+
+    fun isGpDualStageWalkEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_DUAL_STAGE_WALK, false)
+    fun setGpDualStageWalkEnabled(context: Context, v: Boolean) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_DUAL_STAGE_WALK, v).apply()
+
+    fun getGpButtonLayout(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_BUTTON_LAYOUT, 0).coerceIn(0, 2)
+    fun setGpButtonLayout(context: Context, v: Int) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_BUTTON_LAYOUT, v.coerceIn(0, 2)).apply()
+
+    fun isGpRumbleFeedbackEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_RUMBLE_FEEDBACK, true)
+    fun setGpRumbleFeedbackEnabled(context: Context, v: Boolean) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_RUMBLE_FEEDBACK, v).apply()
 
     fun getRealScreenWidth(context: Context): Int {
         return try {

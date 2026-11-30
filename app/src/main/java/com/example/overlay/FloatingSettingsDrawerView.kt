@@ -644,6 +644,121 @@ class FloatingSettingsDrawerView(
         }
 
         addDivider(list)
+        addSectionHeader(list, "PRO CONTROLLER & ANTI-RECOIL ENGINE")
+
+        addFloatSliderRow(
+            list,
+            label = "Gamepad Recoil Strength",
+            min = 0.2f,
+            max = 2.0f,
+            step = 0.1f,
+            initial = ControlLayoutManager.getGpRecoilMult(context),
+            sp = sp,
+            format = "%.1fx"
+        ) { mult ->
+            ControlLayoutManager.setGpRecoilMult(context, mult)
+        }
+
+        addFloatSliderRow(
+            list,
+            label = "Analog Anti-Deadzone",
+            min = 0.0f,
+            max = 0.25f,
+            step = 0.01f,
+            initial = ControlLayoutManager.getGpAntiDeadzone(context),
+            sp = sp,
+            format = "%.0f%%",
+            displayAsPercent = true
+        ) { dz ->
+            ControlLayoutManager.setGpAntiDeadzone(context, dz)
+        }
+
+        addChipSelectorRow(
+            list,
+            labels = arrayOf("Standard", "Linear", "Dynamic"),
+            selectedIndex = ControlLayoutManager.getGpResponseCurve(context),
+            sp = sp
+        ) { idx ->
+            ControlLayoutManager.setGpResponseCurve(context, idx)
+        }
+
+        addSwitchRow(
+            list,
+            "Hair-Trigger Mode (Instant Snap)",
+            ControlLayoutManager.isGpHairTriggerEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setGpHairTriggerEnabled(context, checked)
+        }
+
+        addSwitchRow(
+            list,
+            "RT Rapid-Fire Burst Mode",
+            ControlLayoutManager.isGpTurboRtEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setGpTurboRtEnabled(context, checked)
+        }
+
+        addFloatSliderRow(
+            list,
+            label = "Turbo Rapid-Fire CPS",
+            min = 4f,
+            max = 15f,
+            step = 1f,
+            initial = ControlLayoutManager.getGpTurboCps(context).toFloat(),
+            sp = sp,
+            format = "%.0f CPS"
+        ) { cps ->
+            ControlLayoutManager.setGpTurboCps(context, cps.toInt())
+        }
+
+        addSwitchRow(
+            list,
+            "ADS Micro-Strafe Assist",
+            ControlLayoutManager.isGpAdsMicroStrafeEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setGpAdsMicroStrafeEnabled(context, checked)
+        }
+
+        addChipSelectorRow(
+            list,
+            labels = arrayOf("Combat Fire: Off", "Auto-Drop-Shot", "Crouch-Strafe"),
+            selectedIndex = ControlLayoutManager.getGpCombatFireMode(context),
+            sp = sp
+        ) { idx ->
+            ControlLayoutManager.setGpCombatFireMode(context, idx)
+        }
+
+        addSwitchRow(
+            list,
+            "Dual-Stage Walk vs Tactical Sprint",
+            ControlLayoutManager.isGpDualStageWalkEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setGpDualStageWalkEnabled(context, checked)
+        }
+
+        addChipSelectorRow(
+            list,
+            labels = arrayOf("Default Layout", "Tactical", "Bumper Jumper"),
+            selectedIndex = ControlLayoutManager.getGpButtonLayout(context),
+            sp = sp
+        ) { idx ->
+            ControlLayoutManager.setGpButtonLayout(context, idx)
+        }
+
+        addSwitchRow(
+            list,
+            "Virtual Controller Rumble Feedback",
+            ControlLayoutManager.isGpRumbleFeedbackEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setGpRumbleFeedbackEnabled(context, checked)
+        }
+
+        addDivider(list)
         val activeSlot = ControlLayoutManager.getActiveRecoilSlot(context)
         addSectionHeader(list, "3-STAGE ANTI-RECOIL (SLOT G$activeSlot)")
 

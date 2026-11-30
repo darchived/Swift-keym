@@ -16,8 +16,8 @@ android {
     applicationId = "com.stardevs.swiftkeym"
     minSdk = 26
     targetSdk = 34
-    versionCode = 107
-    versionName = "1.0.7-fixed"
+    versionCode = 108
+    versionName = "1.0.8-news"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

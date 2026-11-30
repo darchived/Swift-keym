@@ -12,6 +12,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Toast
 import com.example.BuildConfig
+import com.example.SwiftKeyMApp
+import com.example.customcontrols.ControlLayoutManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,6 +91,81 @@ object InputBridge {
 
     private val heldGlfwKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var isTurboRtRunning = false
+    @Volatile
+    private var isCombatFireRunning = false
+
+    private val turboRtRunnable = object : Runnable {
+        var triggerDown = false
+        override fun run() {
+            if (!isTurboRtRunning) return
+            triggerDown = !triggerDown
+            val svc = inputService ?: return
+            val valAxis = if (triggerDown) 255 else 0
+            try {
+                svc.injectGamepadAxis(UinputBridge.ABS_RZ, valAxis)
+                svc.injectGamepadButton(UinputBridge.BTN_TR2, triggerDown)
+            } catch (_: Throwable) {}
+            val ctx = appContext ?: SwiftKeyMApp.instance
+            val cps = ControlLayoutManager.getGpTurboCps(ctx)
+            val halfPeriod = (1000L / cps.coerceIn(4, 15) / 2L).coerceAtLeast(20L)
+            mainHandler.postDelayed(this, halfPeriod)
+        }
+    }
+
+    private val crouchStrafeRunnable = object : Runnable {
+        var crouchState = false
+        override fun run() {
+            if (!isCombatFireRunning) return
+            crouchState = !crouchState
+            val svc = inputService ?: return
+            try {
+                svc.injectGamepadButton(UinputBridge.BTN_EAST, crouchState)
+            } catch (_: Throwable) {}
+            mainHandler.postDelayed(this, 220L)
+        }
+    }
+
+    private fun onFiringStateChanged(firing: Boolean) {
+        val ctx = appContext ?: SwiftKeyMApp.instance
+        val turboEnabled = ControlLayoutManager.isGpTurboRtEnabled(ctx)
+        if (turboEnabled) {
+            if (firing && !isTurboRtRunning) {
+                isTurboRtRunning = true
+                turboRtRunnable.triggerDown = true
+                mainHandler.post(turboRtRunnable)
+            } else if (!firing && isTurboRtRunning) {
+                isTurboRtRunning = false
+                mainHandler.removeCallbacks(turboRtRunnable)
+                inputService?.injectGamepadAxis(UinputBridge.ABS_RZ, 0)
+                inputService?.injectGamepadButton(UinputBridge.BTN_TR2, false)
+            }
+        }
+
+        val combatMode = ControlLayoutManager.getGpCombatFireMode(ctx)
+        if (combatMode == 1) {
+            try {
+                inputService?.injectGamepadButton(UinputBridge.BTN_EAST, firing)
+            } catch (_: Throwable) {}
+        } else if (combatMode == 2) {
+            if (firing && !isCombatFireRunning) {
+                isCombatFireRunning = true
+                crouchStrafeRunnable.crouchState = true
+                try {
+                    inputService?.injectGamepadButton(UinputBridge.BTN_EAST, true)
+                } catch (_: Throwable) {}
+                mainHandler.postDelayed(crouchStrafeRunnable, 220L)
+            } else if (!firing && isCombatFireRunning) {
+                isCombatFireRunning = false
+                mainHandler.removeCallbacks(crouchStrafeRunnable)
+                try {
+                    inputService?.injectGamepadButton(UinputBridge.BTN_EAST, false)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         refreshShizukuState()
@@ -323,8 +400,12 @@ object InputBridge {
             }
             LwjglGlfwKeycode.GAMEPAD_RT -> {
                 if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
-                sendGamepadAxis(UinputBridge.ABS_RZ, if (down) 255 else 0)
-                sendGamepadButton(UinputBridge.BTN_TR2, down)
+                onFiringStateChanged(down)
+                val ctx = appContext ?: SwiftKeyMApp.instance
+                if (!ControlLayoutManager.isGpTurboRtEnabled(ctx)) {
+                    sendGamepadAxis(UinputBridge.ABS_RZ, if (down) 255 else 0)
+                    sendGamepadButton(UinputBridge.BTN_TR2, down)
+                }
                 return
             }
         }
@@ -379,6 +460,7 @@ object InputBridge {
     fun sendMouseButton(button: Int, down: Boolean) {
         if (button == MotionEvent.BUTTON_PRIMARY) {
             isPrimaryMouseDown = down
+            onFiringStateChanged(down)
         } else if (button == MotionEvent.BUTTON_SECONDARY) {
             isSecondaryMouseDown = down
         }
@@ -568,6 +650,7 @@ object InputBridge {
     fun resetAll() {
         isPrimaryMouseDown = false
         isSecondaryMouseDown = false
+        onFiringStateChanged(false)
         heldGlfwKeys.clear()
         MacroEngine.cancelAll()
         val svc = inputService ?: return
