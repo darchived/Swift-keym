@@ -16,8 +16,8 @@ android {
     applicationId = "com.stardevs.swiftkeym"
     minSdk = 26
     targetSdk = 34
-    versionCode = 104
-    versionName = "1.0.4-bugd-fixed"
+    versionCode = 105
+    versionName = "1.0.5-aim-assist"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -69,6 +69,11 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
   }
 
   val sdkRootPath = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: "/opt/android/sdk"
@@ -144,6 +149,7 @@ dependencies {
   implementation(libs.gson)
   implementation(libs.exp4j)
   implementation(libs.mlkit.pose.detection)
+  implementation(libs.mlkit.obj.detection)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

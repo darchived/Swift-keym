@@ -384,7 +384,20 @@ class OverlayService : Service() {
         } catch (_: Throwable) {
         }
         ScreenAssistService.steerSink = { dx, dy ->
-            aimZoneView?.addAiAssistDelta(dx, dy)
+            val zone = aimZoneView
+            if (zone != null) {
+                zone.addAiAssistDelta(dx, dy)
+            } else {
+                if (!InputBridge.isPointerCaptureActive) {
+                    InputBridge.injectPointerCapture(true)
+                }
+                InputBridge.sendMouseMove(dx, dy)
+            }
+        }
+        serviceScope.launch {
+            InputBridge.pointerCaptureStatus.collect { status ->
+                android.util.Log.i("OverlayService", "PointerCapture status changed -> $status (ack=${InputBridge.isPointerCaptureAcknowledged})")
+            }
         }
         antiRecoilHandler.postDelayed(antiRecoilRunnable, 16L)
     }
@@ -1332,7 +1345,7 @@ class OverlayService : Service() {
         isAimEnabled = enabled && !isHudHidden
         quickAimButton?.let { styleChipToggleButton(it, isAimEnabled) }
         updateAimZoneWindowLayout()
-        aimZoneView?.postVirtualMouseActive(isAimEnabled)
+        aimZoneView?.postPointerCapture(isAimEnabled)
         updateLiveHudPill()
     }
 
@@ -1676,7 +1689,7 @@ class OverlayService : Service() {
         removeAllOverlayViewsSafely()
 
         try {
-            InputBridge.setVirtualMouseActive(false)
+            InputBridge.injectPointerCapture(false)
         } catch (_: Throwable) {
         }
 
@@ -1788,6 +1801,9 @@ class OverlayService : Service() {
                     }
                 }
                 if (sendX != 0 || sendY != 0) {
+                    if (!InputBridge.isPointerCaptureActive) {
+                        InputBridge.injectPointerCapture(true)
+                    }
                     InputBridge.sendMouseMove(sendX.toFloat(), sendY.toFloat())
                 }
                 // Update Touch-to-Gyro hybrid zoom scale continuously
@@ -1854,10 +1870,18 @@ class OverlayService : Service() {
             gyroController?.isTouchSwiping = false
         }
 
-        fun postVirtualMouseActive(active: Boolean) {
+        fun postPointerCapture(active: Boolean) {
             flushHandler.post {
-                InputBridge.setVirtualMouseActive(active)
+                val ok = InputBridge.injectPointerCapture(active)
+                android.util.Log.i(
+                    "OverlayService",
+                    "AimSwipeZoneView postPointerCapture($active) -> ok=$ok status=${InputBridge.pointerCaptureStatus.value}"
+                )
             }
+        }
+
+        fun postVirtualMouseActive(active: Boolean) {
+            postPointerCapture(active)
         }
 
         fun release() {
@@ -1890,7 +1914,7 @@ class OverlayService : Service() {
         }
 
         fun addAiAssistDelta(aiDx: Float, aiDy: Float) {
-            if (isHudHidden || controlLayout?.isModifiable == true || isFreeLookActive) return
+            if (controlLayout?.isModifiable == true || isFreeLookActive) return
             synchronized(aimLock) {
                 pendingDx += aiDx
                 pendingDy += aiDy

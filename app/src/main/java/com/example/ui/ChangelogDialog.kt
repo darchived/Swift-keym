@@ -59,8 +59,18 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.5-aim-assist",
+        tag = "Latest Aim-Assist Upgrade",
+        items = listOf(
+            "Explicit PointerCapture + GeForce NOW Ack Logging: OverlayService and InputBridge now invoke injectPointerCapture(true) before any injectMouseMove call and log live PointerCapture & GeForce NOW acknowledgment state transitions.",
+            "System.nanoTime() Velocity Engine: Refactored ShizukuInputService mouse movement and AI vision steering to compute continuous dt-adaptive velocity from System.nanoTime() rather than fixed intervals for jitter-free high-refresh camera movement.",
+            "ML Kit ObjectDetection Closest-Target FOV Lock: Added proximity-ranked ML Kit DetectedObject + Pose target selection strictly inside the FOV circle with exponential center-tracking smoothing and live green lock-on reticle.",
+            "APK Size Optimization: Enabled compressed native libraries (useLegacyPackaging) keeping debug and release APKs well under 100 MB."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.4-bugd-fixed",
-        tag = "Latest Major Upgrade",
+        tag = "Previous Major Upgrade",
         items = listOf(
             "FOV Circle AI Person Assist (1–250px): Completely rebuilt AI Aim Assist gated behind Screen Projection grant, detecting persons strictly inside the FOV circle via on-device ML Kit Pose + 30fps CV, with AI Status (ONLINE/OFFLINE), Aim Assist ON/OFF, Levels (Low 0.5 / Med 1.0 / High 5.0), Ignore Teammates, FOV Opacity (0=Visible to 1=Invisible), and Live Tracking Terminal.",
             "Global Crash Guard & Crash Log Viewer: Registered SwiftKeyMApp uncaught exception guard logging to files/last_crash.txt with a 'View Last Crash Log' button on the main screen, plus DeadObjectException/binder-dead guards across all Shizuku IPC calls.",

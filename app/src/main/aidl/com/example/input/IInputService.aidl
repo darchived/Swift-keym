@@ -11,5 +11,7 @@ interface IInputService {
     void destroyUinput() = 8;
     void setVirtualMouseActive(boolean active) = 9;
     void sendMouseKeepAlive() = 10;
+    boolean injectPointerCapture(boolean capture) = 11;
+    String getPointerCaptureDebugStatus() = 12;
     void destroy() = 16777114;
 }

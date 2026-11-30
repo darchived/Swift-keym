@@ -72,6 +72,23 @@ public object InputBridge {
     var isVirtualMouseActive: Boolean = false
         private set
 
+    @Volatile
+    var isPointerCaptureActive: Boolean = false
+        private set
+
+    @Volatile
+    var isPointerCaptureAcknowledged: Boolean = false
+        private set
+
+    private val _pointerCaptureStatus = MutableStateFlow("IDLE")
+    val pointerCaptureStatus: StateFlow<String> = _pointerCaptureStatus.asStateFlow()
+
+    @Volatile
+    private var lastLoggedCaptureSummary: String = ""
+
+    @Volatile
+    private var lastCaptureProbeAttemptMs: Long = 0L
+
     private val heldGlfwKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -83,6 +100,9 @@ public object InputBridge {
         inputService = null
         isPrimaryMouseDown = false
         isSecondaryMouseDown = false
+        isPointerCaptureActive = false
+        isPointerCaptureAcknowledged = false
+        _pointerCaptureStatus.value = "DISCONNECTED"
         heldGlfwKeys.clear()
         _isServiceConnected.value = false
         _isShizukuAlive.value = false
@@ -110,9 +130,11 @@ public object InputBridge {
                     val svc = IInputService.Stub.asInterface(service)
                     inputService = svc
                     _isServiceConnected.value = true
-                    if (isVirtualMouseActive) {
+                    if (isVirtualMouseActive || isPointerCaptureActive) {
                         try {
-                            svc.setVirtualMouseActive(true)
+                            val ok = svc.injectPointerCapture(true)
+                            isPointerCaptureActive = ok
+                            Log.i(TAG, "PointerCapture re-applied on Shizuku connect: ok=$ok")
                         } catch (_: Throwable) {
                         }
                     }
@@ -329,6 +351,11 @@ public object InputBridge {
         if (dx == 0f && dy == 0f) return
         val svc = inputService ?: return
         try {
+            if (!isPointerCaptureActive) {
+                injectPointerCapture(true)
+            } else {
+                pollPointerCaptureAckIfStale(svc)
+            }
             svc.injectMouseMove(dx, dy)
         } catch (_: Throwable) {
         }
@@ -344,13 +371,82 @@ public object InputBridge {
     }
 
     @JvmStatic
-    fun setVirtualMouseActive(active: Boolean) {
-        isVirtualMouseActive = active
-        val svc = inputService ?: return
+    fun injectPointerCapture(capture: Boolean): Boolean {
+        val prevActive = isPointerCaptureActive
+        isVirtualMouseActive = capture
+        val svc = inputService
+        if (svc == null) {
+            isPointerCaptureActive = capture
+            if (!capture) isPointerCaptureAcknowledged = false
+            updatePointerCaptureLog(capture, false, -1, "unbound", force = prevActive != capture)
+            return false
+        }
+        return try {
+            val active = svc.injectPointerCapture(capture)
+            isPointerCaptureActive = active
+            if (!capture) {
+                isPointerCaptureAcknowledged = false
+            }
+            val rawStatus = try {
+                svc.getPointerCaptureDebugStatus()
+            } catch (_: Throwable) {
+                "$active|false|-1|unknown"
+            }
+            val parts = rawStatus.split("|")
+            val ack = parts.getOrNull(1)?.toBooleanStrictOrNull() ?: false
+            val fd = parts.getOrNull(2)?.toIntOrNull() ?: -1
+            val focus = parts.getOrNull(3) ?: "unknown"
+            isPointerCaptureAcknowledged = ack
+            updatePointerCaptureLog(active, ack, fd, focus, force = prevActive != capture)
+            active
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun pollPointerCaptureAckIfStale(svc: IInputService) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastCaptureProbeAttemptMs < 1500L) return
+        lastCaptureProbeAttemptMs = now
         try {
-            svc.setVirtualMouseActive(active)
+            val rawStatus = svc.getPointerCaptureDebugStatus() ?: return
+            val parts = rawStatus.split("|")
+            val active = parts.getOrNull(0)?.toBooleanStrictOrNull() ?: isPointerCaptureActive
+            val ack = parts.getOrNull(1)?.toBooleanStrictOrNull() ?: false
+            val fd = parts.getOrNull(2)?.toIntOrNull() ?: -1
+            val focus = parts.getOrNull(3) ?: "unknown"
+            isPointerCaptureActive = active
+            isPointerCaptureAcknowledged = ack
+            updatePointerCaptureLog(active, ack, fd, focus, force = false)
         } catch (_: Throwable) {
         }
+    }
+
+    private fun updatePointerCaptureLog(
+        active: Boolean,
+        ack: Boolean,
+        fd: Int,
+        focus: String,
+        force: Boolean
+    ) {
+        val summary = "active=$active|ack=$ack|fd=$fd|focus=$focus"
+        if (!force && summary == lastLoggedCaptureSummary) return
+        lastLoggedCaptureSummary = summary
+        _pointerCaptureStatus.value = when {
+            !active -> "RELEASED"
+            ack && focus == "com.nvidia.geforcenow" -> "GFN_ACKNOWLEDGED"
+            ack -> "ACKNOWLEDGED ($focus)"
+            else -> "ACTIVE_UINPUT ($focus)"
+        }
+        Log.i(TAG, "PointerCapture status changed: $summary -> ${_pointerCaptureStatus.value}")
+        com.example.vision.AiVisionTerminalBus.appendLog(
+            "POINTER-CAPTURE: ${_pointerCaptureStatus.value} ($summary)"
+        )
+    }
+
+    @JvmStatic
+    fun setVirtualMouseActive(active: Boolean) {
+        injectPointerCapture(active)
     }
 
     @JvmStatic

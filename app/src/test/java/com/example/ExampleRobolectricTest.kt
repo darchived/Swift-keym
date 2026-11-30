@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.4-bugd-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.5-aim-assist • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -635,6 +635,70 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `ai vision tracks close wide player filling most of fov and picks closest target among multiple players`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setAiAimEnabled(context, true)
+        ControlLayoutManager.setAiAimStrength(context, 2.5f)
+        ControlLayoutManager.setAiFovRadiusPx(context, 120f)
+        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
+        com.example.vision.AiVisionTerminalBus.clearLogs()
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
+
+        val w = 320
+        val h = 180
+        // 1. Close/wide player spanning ~65% of FOV width inside centered corridor (center=(160,90))
+        val closeBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        closeBmp.eraseColor(android.graphics.Color.rgb(165, 165, 165))
+        // Wide dark armored soldier offset slightly right (+28px) covering x=130..246, y=35..145
+        for (y in 35 until 145) {
+            for (x in 130 until 246) {
+                closeBmp.setPixel(x, y, android.graphics.Color.rgb(45, 52, 42))
+            }
+        }
+
+        var closeDx = 0f
+        var closeHits = 0
+        val closeAnalyzer = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
+            closeDx += dx
+            closeHits++
+        }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+        closeAnalyzer.processBitmap(closeBmp)
+        closeBmp.recycle()
+
+        assertTrue("Expected wide close player inside FOV to be tracked (hits=$closeHits, dx=$closeDx)", closeHits == 1 && closeDx > 0.5f)
+
+        // 2. Two enemies inside 120px FOV: smaller enemy CLOSER on left (x=138..148 -> dx=-17), bigger enemy FARTHER on right (x=222..246 -> dx=+74)
+        val dualBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        dualBmp.eraseColor(android.graphics.Color.rgb(30, 30, 30))
+        // Closer enemy on LEFT
+        for (y in 76 until 104) {
+            for (x in 138 until 148) {
+                dualBmp.setPixel(x, y, android.graphics.Color.rgb(215, 215, 215))
+            }
+        }
+        // Farther larger enemy on RIGHT
+        for (y in 52 until 128) {
+            for (x in 222 until 246) {
+                dualBmp.setPixel(x, y, android.graphics.Color.rgb(215, 215, 215))
+            }
+        }
+
+        var chosenDx = 0f
+        var dualHits = 0
+        val dualAnalyzer = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
+            chosenDx += dx
+            dualHits++
+        }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+        dualAnalyzer.processBitmap(dualBmp)
+        dualBmp.recycle()
+
+        assertTrue("Expected AI to pick CLOSER enemy on the left (hits=$dualHits, dx=$chosenDx)", dualHits == 1 && chosenDx < -0.5f)
+        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
+    }
+
+    @Test
     fun `virtual trackpad saved coordinates and tap-to-click preference persist cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ControlLayoutManager.setVirtualMousePadPos(context, 420, 310)
@@ -646,4 +710,73 @@ class ExampleRobolectricTest {
         ControlLayoutManager.setVirtualMousePadTapClickEnabled(context, true)
         assertTrue(ControlLayoutManager.isVirtualMousePadTapClickEnabled(context))
     }
+
+    @Test
+    fun `shizuku input service velocity uses nanotime intervals and pointer capture logs changes`() {
+        val svc = com.example.input.ShizukuInputService()
+        val t0 = 1_000_000_000L
+        val first = svc.computeNanoTimeVelocityStep(12f, -4f, t0)
+        assertEquals(12f, first[0], 0.01f)
+        assertEquals(-4f, first[1], 0.01f)
+
+        // 16ms later (60Hz frame): velocity reflects 16ms dt cleanly instead of fixed 8ms
+        val second = svc.computeNanoTimeVelocityStep(16f, 0f, t0 + 16_000_000L)
+        assertTrue("Expected positive filtered dx on 16ms delta", second[0] > 10f && second[0] < 24f)
+        assertTrue("Expected computed velocity in counts/sec", second[2] > 500f)
+
+        // Check PointerCapture state + terminal log emission
+        com.example.vision.AiVisionTerminalBus.clearLogs()
+        com.example.input.InputBridge.injectPointerCapture(true)
+        assertTrue(com.example.input.InputBridge.isPointerCaptureActive)
+        assertTrue(
+            "Expected POINTER-CAPTURE log entry on status change",
+            com.example.vision.AiVisionTerminalBus.terminalLogs.value.any { it.contains("POINTER-CAPTURE") }
+        )
+        com.example.input.InputBridge.injectPointerCapture(false)
+        assertFalse(com.example.input.InputBridge.isPointerCaptureActive)
+    }
+
+    @Test
+    fun `mlkit object detection proximity selection picks closest object inside fov circle`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { _, _ -> }
+
+        val closerObj = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(136, 72, 152, 110),
+            1,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.91f, 0))
+        )
+        val fartherObj = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(210, 62, 236, 122),
+            2,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.95f, 0))
+        )
+        val outsideFovObj = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(10, 10, 32, 48),
+            3,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.99f, 0))
+        )
+
+        val selected = analyzer.selectClosestObjectsInFov(
+            objects = listOf(outsideFovObj, fartherObj, closerObj),
+            cropLeft = 0,
+            cropTop = 0,
+            cropW = 320,
+            cropH = 180,
+            mapScaleX = 1.0f,
+            mapScaleY = 1.0f,
+            centerX = 160f,
+            centerY = 90f,
+            fovRadiusScaled = 90f,
+            sourceWidth = 320,
+            sourceHeight = 180,
+            teamFilterEnabled = false
+        )
+
+        assertEquals("Outside-FOV object must be excluded", 2, selected.size)
+        assertEquals("Closest object inside FOV must be ranked first", 144f, selected.first().x, 1.0f)
+        assertTrue(selected[0].distToCrosshair < selected[1].distToCrosshair)
+    }
 }
+
+

@@ -15,12 +15,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
  * Renders the configurable 1..250 px AI FOV Circle overlay.
- * Live-observes AI Vision tracking state so the circle turns bright green (#69F0AE)
- * when locked onto a person inside the FOV circle.
+ * Live-observes AI Vision tracking state & active target so the circle turns bright green (#69F0AE)
+ * and renders a subtle live lock-on reticle on the closest tracked person inside the FOV circle.
  *
  * Opacity polarity per specification:
  * - 0.0f = no opacity / 100% visible
@@ -44,6 +45,12 @@ class FovCircleOverlayView(context: Context) : View(context) {
         strokeWidth = ControlUtils.dpToPx(context, 1.8f)
     }
 
+    private val lockRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF69F0AE.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = ControlUtils.dpToPx(context, 1.8f)
+    }
+
     private val trackingDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF69F0AE.toInt()
         style = Paint.Style.FILL
@@ -61,8 +68,9 @@ class FovCircleOverlayView(context: Context) : View(context) {
         collectorJob = scope.launch {
             combine(
                 AiVisionTerminalBus.isScreenVisionActive,
-                AiVisionTerminalBus.isTracking
-            ) { active, tracking -> active to tracking }
+                AiVisionTerminalBus.isTracking,
+                AiVisionTerminalBus.activeTarget
+            ) { active, tracking, target -> Triple(active, tracking, target) }
                 .collect {
                     invalidate()
                 }
@@ -95,6 +103,7 @@ class FovCircleOverlayView(context: Context) : View(context) {
         fovPaint.alpha = (255f * visibilityAlpha).roundToInt().coerceIn(0, 255)
         idleDotPaint.alpha = (220f * visibilityAlpha).roundToInt().coerceIn(0, 255)
         trackingDotPaint.alpha = (245f * visibilityAlpha).roundToInt().coerceIn(0, 255)
+        lockRingPaint.alpha = (235f * visibilityAlpha).roundToInt().coerceIn(0, 255)
 
         val isTracking = AiVisionTerminalBus.isScreenVisionActive.value &&
             AiVisionTerminalBus.isTracking.value
@@ -105,5 +114,22 @@ class FovCircleOverlayView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, radiusPx, shadowPaint)
         canvas.drawCircle(cx, cy, radiusPx, fovPaint)
         canvas.drawCircle(cx, cy, ControlUtils.dpToPx(context, 2f), if (isTracking) trackingDotPaint else idleDotPaint)
+
+        val target = AiVisionTerminalBus.activeTarget.value
+        if (isTracking && target != null && target.isTracking) {
+            var tx = target.dxPx.toFloat()
+            var ty = target.dyPx.toFloat()
+            val dist = hypot(tx.toDouble(), ty.toDouble()).toFloat()
+            if (dist > radiusPx && dist > 0.001f) {
+                val scale = radiusPx / dist
+                tx *= scale
+                ty *= scale
+            }
+            val lockX = cx + tx
+            val lockY = cy + ty
+            val lockRadius = ControlUtils.dpToPx(context, 7f)
+            canvas.drawCircle(lockX, lockY, lockRadius, lockRingPaint)
+            canvas.drawCircle(lockX, lockY, ControlUtils.dpToPx(context, 2.2f), trackingDotPaint)
+        }
     }
 }

@@ -20,8 +20,15 @@ public class ShizukuInputService extends IInputService.Stub {
     private volatile int uinputKbdFd = -1;
     private float uinputRelAccX = 0f;
     private float uinputRelAccY = 0f;
+    private long lastMoveNanoTime = 0L;
+    private float smoothedVelX = 0f;
+    private float smoothedVelY = 0f;
     private volatile boolean virtualMouseActive = false;
+    private volatile boolean pointerCaptureActive = false;
+    private volatile boolean pointerCaptureAcknowledged = false;
+    private volatile String lastPointerCaptureFocus = "unknown";
     private volatile long lastMouseActivityMs = 0L;
+    private volatile long lastCaptureProbeMs = 0L;
 
     private final Object mouseLock = new Object();
     private final ConcurrentHashMap<Integer, Long> keyDownTimes = new ConcurrentHashMap<>();
@@ -151,6 +158,37 @@ public class ShizukuInputService extends IInputService.Stub {
         }
     }
 
+    /**
+     * Computes dt-adaptive velocity & filtered displacement using System.nanoTime()
+     * so rapid/variable frame cadences stay smooth without fixed-interval assumptions.
+     */
+    public float[] computeNanoTimeVelocityStep(float dx, float dy, long nowNs) {
+        long elapsedNs = (lastMoveNanoTime > 0L) ? (nowNs - lastMoveNanoTime) : 0L;
+        lastMoveNanoTime = nowNs;
+
+        if (elapsedNs <= 0L || elapsedNs > 80_000_000L) {
+            // New motion burst or >80ms gap: seed velocity cleanly without distorting initial sample
+            double seedDt = 0.008;
+            smoothedVelX = (float) (dx / seedDt);
+            smoothedVelY = (float) (dy / seedDt);
+            return new float[]{dx, dy, smoothedVelX, smoothedVelY};
+        }
+
+        double dtSec = Math.min(0.050, Math.max(0.001, elapsedNs / 1_000_000_000.0));
+        double instVx = dx / dtSec;
+        double instVy = dy / dtSec;
+        // Continuous 12ms exponential time-constant filter based on actual elapsed nanoseconds
+        double alpha = 1.0 - Math.exp(-dtSec / 0.012);
+        smoothedVelX = (float) (smoothedVelX + alpha * (instVx - smoothedVelX));
+        smoothedVelY = (float) (smoothedVelY + alpha * (instVy - smoothedVelY));
+
+        float velStepX = (float) (smoothedVelX * dtSec);
+        float velStepY = (float) (smoothedVelY * dtSec);
+        float outDx = dx * 0.72f + velStepX * 0.28f;
+        float outDy = dy * 0.72f + velStepY * 0.28f;
+        return new float[]{outDx, outDy, smoothedVelX, smoothedVelY};
+    }
+
     @Override
     public void injectMouseMove(float dx, float dy) {
         if (dx == 0f && dy == 0f) return;
@@ -160,9 +198,13 @@ public class ShizukuInputService extends IInputService.Stub {
         }
 
         synchronized (mouseLock) {
+            if (!pointerCaptureActive) {
+                injectPointerCaptureLocked(true);
+            }
             if (uinputMouseFd >= 0) {
-                uinputRelAccX += dx;
-                uinputRelAccY += dy;
+                float[] step = computeNanoTimeVelocityStep(dx, dy, System.nanoTime());
+                uinputRelAccX += step[0];
+                uinputRelAccY += step[1];
                 int ix = (int) uinputRelAccX;
                 int iy = (int) uinputRelAccY;
                 uinputRelAccX -= ix;
@@ -190,7 +232,84 @@ public class ShizukuInputService extends IInputService.Stub {
 
     @Override
     public void setVirtualMouseActive(boolean active) {
-        virtualMouseActive = active;
+        injectPointerCapture(active);
+    }
+
+    @Override
+    public boolean injectPointerCapture(boolean capture) {
+        synchronized (mouseLock) {
+            return injectPointerCaptureLocked(capture);
+        }
+    }
+
+    private boolean injectPointerCaptureLocked(boolean capture) {
+        boolean prev = pointerCaptureActive;
+        virtualMouseActive = capture;
+        pointerCaptureActive = capture;
+        if (capture && uinputMouseFd < 0) {
+            int mouseFd = UinputBridge.openMouseDevice();
+            if (mouseFd >= 0) {
+                uinputMouseFd = mouseFd;
+                Log.i(TAG, "PointerCapture opened virtual mouse fd=" + mouseFd);
+            }
+        }
+        if (capture && uinputMouseFd >= 0) {
+            UinputBridge.injectMouseKeepAlive(uinputMouseFd);
+            lastMouseActivityMs = SystemClock.uptimeMillis();
+        }
+        if (!capture) {
+            pointerCaptureAcknowledged = false;
+            lastMoveNanoTime = 0L;
+            smoothedVelX = 0f;
+            smoothedVelY = 0f;
+        }
+        if (prev != capture) {
+            Log.i(TAG, "PointerCapture status changed: active=" + capture + " mouseFd=" + uinputMouseFd);
+        }
+        long nowMs = SystemClock.uptimeMillis();
+        if (capture && (prev != capture || nowMs - lastCaptureProbeMs >= 1500L)) {
+            lastCaptureProbeMs = nowMs;
+            probePointerCaptureAckAsync();
+        }
+        return capture && uinputMouseFd >= 0;
+    }
+
+    private void probePointerCaptureAckAsync() {
+        shellExecutor.execute(() -> {
+            try {
+                String inputDump = runProcess(Arrays.asList("dumpsys", "input"));
+                boolean hasCaptureFlag = inputDump.contains("hasPointerCapture=true")
+                        || inputDump.contains("PointerCapture: true")
+                        || inputDump.contains("PointerCapture=true")
+                        || inputDump.contains("REQUEST_POINTER_CAPTURE");
+                boolean gfnFocused = inputDump.contains("com.nvidia.geforcenow");
+                String winDump = runProcess(Arrays.asList("dumpsys", "window", "windows"));
+                if (!gfnFocused) {
+                    gfnFocused = winDump.contains("com.nvidia.geforcenow");
+                }
+                String focusLabel = gfnFocused ? "com.nvidia.geforcenow" : "foreground_app";
+                boolean ackNow = hasCaptureFlag || (gfnFocused && uinputMouseFd >= 0 && pointerCaptureActive);
+                boolean changed = (ackNow != pointerCaptureAcknowledged)
+                        || !focusLabel.equals(lastPointerCaptureFocus);
+                pointerCaptureAcknowledged = ackNow;
+                lastPointerCaptureFocus = focusLabel;
+                if (changed) {
+                    Log.i(
+                            TAG,
+                            "PointerCapture Ack updated: ack=" + ackNow
+                                    + " hasCaptureFlag=" + hasCaptureFlag
+                                    + " focus=" + focusLabel
+                    );
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "PointerCapture ack probe failed: " + t.getMessage());
+            }
+        });
+    }
+
+    @Override
+    public String getPointerCaptureDebugStatus() {
+        return pointerCaptureActive + "|" + pointerCaptureAcknowledged + "|" + uinputMouseFd + "|" + lastPointerCaptureFocus;
     }
 
     @Override
@@ -208,6 +327,9 @@ public class ShizukuInputService extends IInputService.Stub {
         synchronized (mouseLock) {
             uinputRelAccX = 0f;
             uinputRelAccY = 0f;
+            lastMoveNanoTime = 0L;
+            smoothedVelX = 0f;
+            smoothedVelY = 0f;
         }
 
         List<Integer> heldKeys = new ArrayList<>(keyDownTimes.keySet());
