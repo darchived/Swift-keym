@@ -53,6 +53,9 @@ public class CogwheelMenuDialog {
         default void onPositionsLockToggled(boolean locked) {}
         default void onAutoPauseAimToggled(boolean enabled) {}
         default void onStopServiceConfirmed() { onExitHost(); }
+        default boolean isGamepadAimEnabled() { return false; }
+        default void onSetGamepadAimEnabled(boolean enabled) {}
+        default void onRPadSettingsChanged() {}
     }
 
     private final Context context;
@@ -186,6 +189,13 @@ public class CogwheelMenuDialog {
             dialog.dismiss();
         });
 
+        addMenuItem(list, "+ Visual Picker (KEYB | GAMEPAD | MOUSE)", v -> {
+            dialog.dismiss();
+            VisualBindPickerDialog.forControlSpawner(context, isOverlayWindow, controlLayout, () -> {
+                if (hostActions != null) hostActions.onRPadSettingsChanged();
+            }).show();
+        });
+
         addMenuItem(list, context.getString(R.string.cog_load), v -> {
             dialog.dismiss();
             showLoadControlMapDialog();
@@ -254,6 +264,37 @@ public class CogwheelMenuDialog {
         list.addView(aimSensBox);
 
         if (hostActions != null && hostActions.isOverlayHost()) {
+            addSwitchRow(
+                    list,
+                    "Gamepad Aim Look (Right Stick)",
+                    hostActions.isGamepadAimEnabled(),
+                    sp,
+                    hostActions::onSetGamepadAimEnabled
+            );
+            addSwitchRow(
+                    list,
+                    "R-Pad Swipe Surface",
+                    ControlLayoutManager.INSTANCE.isRPadEnabled(context),
+                    sp,
+                    checked -> {
+                        ControlLayoutManager.INSTANCE.setRPadEnabled(context, checked);
+                        hostActions.onRPadSettingsChanged();
+                    }
+            );
+            addFloatSliderRow(
+                    list,
+                    "R-Pad Sensitivity",
+                    0.2f,
+                    5.0f,
+                    0.1f,
+                    ControlLayoutManager.INSTANCE.getRPadSensitivity(context),
+                    sp,
+                    "%.1fx",
+                    val -> {
+                        ControlLayoutManager.INSTANCE.setRPadSensitivity(context, val);
+                        hostActions.onRPadSettingsChanged();
+                    }
+            );
             addSwitchRow(
                     list,
                     "Auto-Pause Aim on ESC/Tab/M",

@@ -67,6 +67,7 @@ public class ControlLayout extends FrameLayout {
         default void onShowRadialWheel(ControlData data, float rawX, float rawY) {}
         default void onUpdateRadialWheel(float rawX, float rawY) {}
         default void onReleaseRadialWheel() {}
+        default void onSpecialWidgetRequested(int specialCode) {}
     }
 
     private static final int MAX_HISTORY = 50;
@@ -854,6 +855,54 @@ public class ControlLayout extends FrameLayout {
         if (mSelectedControl == joy) {
             selectControl(null, false);
         }
+    }
+
+    public boolean spawnSpecialWidget(int specialCode) {
+        if (specialCode == com.example.input.LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED) {
+            setModifiable(true);
+            ControlData dpad = new ControlData(
+                    "D-Pad",
+                    new int[]{com.example.input.LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED, 0, 0, 0},
+                    "0.18 * ${screen_width}",
+                    "0.58 * ${screen_height}",
+                    124f,
+                    124f
+            );
+            dpad.isIntegratedDpad = true;
+            dpad.cornerRadius = 35f;
+            addControlButton(dpad);
+            notifyLayoutModified();
+            return true;
+        }
+        if (specialCode == com.example.input.LwjglGlfwKeycode.GAMEPAD_LSTICK) {
+            setModifiable(true);
+            ControlJoystickData joy = new ControlJoystickData();
+            joy.name = "L-Stick";
+            joy.stickMode = ControlJoystickData.MODE_GAMEPAD_LEFT_STICK;
+            joy.forwardLock = false;
+            joy.dynamicX = "0.10 * ${screen_width}";
+            joy.dynamicY = "0.48 * ${screen_height}";
+            addControlJoystick(joy);
+            notifyLayoutModified();
+            return true;
+        }
+        if (specialCode == com.example.input.LwjglGlfwKeycode.GAMEPAD_RSTICK) {
+            setModifiable(true);
+            ControlJoystickData joy = new ControlJoystickData();
+            joy.name = "R-Stick";
+            joy.stickMode = ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK;
+            joy.forwardLock = false;
+            joy.dynamicX = "0.74 * ${screen_width}";
+            joy.dynamicY = "0.48 * ${screen_height}";
+            addControlJoystick(joy);
+            notifyLayoutModified();
+            return true;
+        }
+        if (mWindowHost != null) {
+            mWindowHost.onSpecialWidgetRequested(specialCode);
+            return true;
+        }
+        return false;
     }
 
     public void selectControl(ControlInterface control, boolean openEditor) {

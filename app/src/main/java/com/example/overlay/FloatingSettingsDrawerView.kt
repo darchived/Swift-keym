@@ -43,6 +43,7 @@ import com.example.customcontrols.utils.ControlUtils
 import com.example.input.LwjglGlfwKeycode
 import com.example.vision.AiVisionTerminalBus
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Pure WindowManager-attached Floating Settings Drawer for OverlayService.
@@ -72,6 +73,10 @@ class FloatingSettingsDrawerView(
         fun onExportControlMap()
         fun onStopServiceConfirmed()
         fun onDrawerVisibilityChanged(visible: Boolean)
+        fun onOpenCalibrationWizard() {}
+        fun isGamepadAimEnabled(): Boolean = false
+        fun onSetGamepadAimEnabled(enabled: Boolean) {}
+        fun onRPadSettingsChanged() {}
     }
 
     fun refreshRecoilSlotUi() {
@@ -466,6 +471,25 @@ class FloatingSettingsDrawerView(
         addRow.addView(addDrawerBtn, aLp2)
         addRow.addView(addStickBtn, aLp3)
         list.addView(addRow)
+
+        val visualPickerBtn = createFullWidthButton(
+            label = "+ Visual Picker (KEYB | GAMEPAD | MOUSE)",
+            bgColor = 0xFF333333.toInt(),
+            textColor = 0xFFFFFFFF.toInt()
+        ).apply {
+            setOnClickListener {
+                dismiss()
+                com.example.customcontrols.VisualBindPickerDialog.forControlSpawner(
+                    context,
+                    true,
+                    controlLayout
+                ) {
+                    callbacks.onRPadSettingsChanged()
+                }.show()
+            }
+        }
+        list.addView(visualPickerBtn)
+        addSpacer(list, 6f)
 
         // 2. PRESETS BUTTON (Inline Page Navigation)
         val activePresetLabel = ControlLayoutManager.getActiveLayoutName(context)
@@ -955,6 +979,62 @@ class FloatingSettingsDrawerView(
             callbacks.onAimProfileUpdated()
         }
 
+        // Maximum Target Distance threshold (10m–150m)
+        addFloatSliderRow(
+            list,
+            label = "Max Target Distance (10–150m)",
+            min = 10f,
+            max = 150f,
+            step = 5f,
+            initial = ControlLayoutManager.getAiMaxTargetDistance(context).toFloat(),
+            sp = sp,
+            format = "%.0f m"
+        ) { distanceM ->
+            ControlLayoutManager.setAiMaxTargetDistance(context, distanceM.roundToInt())
+            callbacks.onAimProfileUpdated()
+            AiVisionTerminalBus.appendLog("DRAWER: Max Target Distance set to ${distanceM.roundToInt()}m")
+        }
+
+        // Aim Smoothing Factor Slider (1.0 Snap .. 10.0 Anti-Jitter)
+        addFloatSliderRow(
+            list,
+            label = "Aim Smoothing Factor",
+            min = 1.0f,
+            max = 10.0f,
+            step = 0.5f,
+            initial = ControlLayoutManager.getAiSmoothingFactor(context),
+            sp = sp,
+            format = "%.1f",
+            valueFormatter = { v ->
+                when {
+                    v <= 1.5f -> String.format(Locale.US, "%.1f (Instant Snap)", v)
+                    v >= 8.5f -> String.format(Locale.US, "%.1f (Anti-Jitter)", v)
+                    else -> String.format(Locale.US, "%.1f (Balanced)", v)
+                }
+            }
+        ) { factor ->
+            ControlLayoutManager.setAiSmoothingFactor(context, factor)
+            com.example.input.InputBridge.setSmoothingFactor(factor)
+            callbacks.onAimProfileUpdated()
+            AiVisionTerminalBus.appendLog(String.format(Locale.US, "DRAWER: Smoothing Factor set to %.1f", factor))
+        }
+
+        // Screen Calibration Wizard Button
+        run {
+            val isCal = ControlLayoutManager.isScreenCalibrated(context)
+            val calBtn = createPillButton(
+                if (isCal) "Screen Calibration (Calibrated ✓)" else "Screen Calibration Wizard (3-Step)",
+                if (isCal) 0xFF1B3B2B.toInt() else 0xFF2C2C2C.toInt(),
+                if (isCal) 0xFF69F0AE.toInt() else 0xFFFFFFFF.toInt()
+            ).apply {
+                textSize = 11f
+                setOnClickListener {
+                    callbacks.onOpenCalibrationWizard()
+                }
+            }
+            list.addView(calBtn)
+        }
+
         // Compact Live AI Tracking Terminal
         val termBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1152,6 +1232,40 @@ class FloatingSettingsDrawerView(
             sp
         ) { checked ->
             ControlLayoutManager.setVirtualMousePadTapClickEnabled(context, checked)
+        }
+        addDivider(list)
+
+        // GAMEPAD AIM LOOK & R-PAD SWIPE SURFACE
+        addSectionHeader(list, "GAMEPAD AIM LOOK & R-PAD")
+        addSwitchRow(
+            list,
+            "Gamepad Aim Look (Right Stick)",
+            callbacks.isGamepadAimEnabled(),
+            sp
+        ) { checked ->
+            callbacks.onSetGamepadAimEnabled(checked)
+        }
+        addSwitchRow(
+            list,
+            "R-Pad Swipe Surface",
+            ControlLayoutManager.isRPadEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setRPadEnabled(context, checked)
+            callbacks.onRPadSettingsChanged()
+        }
+        addFloatSliderRow(
+            list,
+            label = "R-Pad Sensitivity",
+            min = 0.2f,
+            max = 5.0f,
+            step = 0.1f,
+            initial = ControlLayoutManager.getRPadSensitivity(context),
+            sp = sp,
+            format = "%.1fx"
+        ) { sens ->
+            ControlLayoutManager.setRPadSensitivity(context, sens)
+            callbacks.onRPadSettingsChanged()
         }
         addDivider(list)
 
@@ -1733,7 +1847,8 @@ class FloatingSettingsDrawerView(
             }
         )
         tgTv.text = if (target != null) {
-            "STATE: ${if (target.isTracking) "TRACKING" else "NOT TRACKING"} | ${target.detectionMethod} | OFF: (${target.dxPx},${target.dyPx})px | TEAM SKIP: ${target.teammatesSkipped}"
+            val distTag = if (target.estimatedDistanceM > 0) " ~${target.estimatedDistanceM}m" else ""
+            "STATE: ${if (target.isTracking) "TRACKING" else "NOT TRACKING"} | ${target.detectionMethod}$distTag | OFF: (${target.dxPx},${target.dyPx})px | TEAM SKIP: ${target.teammatesSkipped}"
         } else {
             "STATE: NOT TRACKING | NONE | OFF: (0,0)px | TEAM SKIP: 0"
         }

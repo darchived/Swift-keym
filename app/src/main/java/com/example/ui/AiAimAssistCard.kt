@@ -110,6 +110,9 @@ fun AiAimAssistCard(
     var fovRadiusPx by remember { mutableFloatStateOf(ControlLayoutManager.getAiFovRadiusPx(context)) }
     var fovCircleVisible by remember { mutableStateOf(ControlLayoutManager.isAiFovCircleVisible(context)) }
     var fovOpacity by remember { mutableFloatStateOf(ControlLayoutManager.getAiFovOpacity(context)) }
+    var maxDistanceM by remember { mutableStateOf(ControlLayoutManager.getAiMaxTargetDistance(context)) }
+    var smoothingFactor by remember { mutableFloatStateOf(ControlLayoutManager.getAiSmoothingFactor(context)) }
+    var isCalibrated by remember { mutableStateOf(ControlLayoutManager.isScreenCalibrated(context)) }
 
     val isScreenVisionActive by AiVisionTerminalBus.isScreenVisionActive.collectAsStateWithLifecycle()
     val aiStatusText by AiVisionTerminalBus.aiStatusText.collectAsStateWithLifecycle()
@@ -495,6 +498,96 @@ fun AiAimAssistCard(
                         )
                     )
                 }
+
+                // Maximum Target Distance Slider (10m–150m)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Max Target Distance",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite
+                    )
+                    Text(
+                        text = "$maxDistanceM m (10–150m)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
+                }
+                Slider(
+                    value = maxDistanceM.toFloat(),
+                    enabled = isScreenVisionActive,
+                    onValueChange = { next ->
+                        val rounded = (next / 5f).roundToInt() * 5
+                        maxDistanceM = rounded.coerceIn(10, 150)
+                        ControlLayoutManager.setAiMaxTargetDistance(context, maxDistanceM)
+                        onSyncOverlay()
+                    },
+                    valueRange = 10f..150f,
+                    steps = 27,
+                    modifier = Modifier.testTag("ai_max_distance_slider"),
+                    colors = SliderDefaults.colors(
+                        thumbColor = PureWhite,
+                        activeTrackColor = PureWhite,
+                        inactiveTrackColor = BorderGrey
+                    )
+                )
+                Text(
+                    text = "Prevents snapping to distant enemies or objects occluded behind cover based on ML Kit depth metrics",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MutedGrey
+                )
+
+                // Aim Smoothing Factor (Interpolation Speed: 1.0 Snap .. 10.0 Anti-Jitter)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Aim Smoothing Factor",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite
+                    )
+                    val smoothLabel = when {
+                        smoothingFactor <= 1.5f -> String.format(Locale.US, "%.1f (Instant Snap)", smoothingFactor)
+                        smoothingFactor >= 8.5f -> String.format(Locale.US, "%.1f (Anti-Jitter)", smoothingFactor)
+                        else -> String.format(Locale.US, "%.1f (Balanced)", smoothingFactor)
+                    }
+                    Text(
+                        text = smoothLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
+                }
+                Slider(
+                    value = smoothingFactor,
+                    enabled = isScreenVisionActive,
+                    onValueChange = { next ->
+                        val rounded = ((next * 2f).roundToInt() / 2f).coerceIn(1.0f, 10.0f)
+                        smoothingFactor = rounded
+                        ControlLayoutManager.setAiSmoothingFactor(context, rounded)
+                        com.example.input.InputBridge.setSmoothingFactor(rounded)
+                        onSyncOverlay()
+                    },
+                    valueRange = 1.0f..10.0f,
+                    steps = 17,
+                    modifier = Modifier.testTag("ai_smoothing_slider"),
+                    colors = SliderDefaults.colors(
+                        thumbColor = PureWhite,
+                        activeTrackColor = PureWhite,
+                        inactiveTrackColor = BorderGrey
+                    )
+                )
+                Text(
+                    text = "Configures interpolation speed in Shizuku & Vision logic (1.0 = instant snap, 10.0 = high jitter reduction)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MutedGrey
+                )
             }
 
             HorizontalDivider(color = BorderGrey)
@@ -636,6 +729,59 @@ fun AiAimAssistCard(
                 color = MutedGrey
             )
 
+            // Screen Calibration Wizard Button
+            Button(
+                onClick = {
+                    if (!android.provider.Settings.canDrawOverlays(context)) {
+                        Toast.makeText(
+                            context,
+                            "Please grant Display over other apps permission first",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:${context.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        return@Button
+                    }
+                    val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+                    val wizard = com.example.overlay.ScreenCalibrationWizardView(context, wm) { saved ->
+                        if (saved) {
+                            isCalibrated = ControlLayoutManager.isScreenCalibrated(context)
+                            onSyncOverlay()
+                        }
+                    }
+                    wizard.show()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("ai_screen_calibration_button"),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isCalibrated) Color(0xFF1B3B2B) else SurfaceElevatedGrey,
+                    contentColor = if (isCalibrated) Color(0xFF69F0AE) else PureWhite
+                ),
+                border = BorderStroke(1.dp, if (isCalibrated) Color(0xFF69F0AE) else BorderGrey)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CenterFocusStrong,
+                    contentDescription = "Screen Calibration Wizard",
+                    tint = if (isCalibrated) Color(0xFF69F0AE) else PureWhite,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isCalibrated) {
+                        "Screen Calibrated (${String.format(Locale.US, "%.2fx, %.2fx", ControlLayoutManager.getCalibrationScaleX(context), ControlLayoutManager.getCalibrationScaleY(context))}) • Recalibrate"
+                    } else {
+                        "3-Step Screen Calibration Wizard"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             // LIVE AI TRACKING TERMINAL
             Surface(
                 modifier = Modifier
@@ -723,7 +869,8 @@ fun AiAimAssistCard(
                     val tgt = activeTarget
                     Text(
                         text = if (tgt != null) {
-                            "STATE: ${if (tgt.isTracking) "TRACKING" else "NOT TRACKING"} | METHOD: ${tgt.detectionMethod} | OFF: (${tgt.dxPx}, ${tgt.dyPx})px | TEAM SKIPPED: ${tgt.teammatesSkipped}"
+                            val distTag = if (tgt.estimatedDistanceM > 0) " | DIST: ~${tgt.estimatedDistanceM}m" else ""
+                            "STATE: ${if (tgt.isTracking) "TRACKING" else "NOT TRACKING"} | METHOD: ${tgt.detectionMethod}$distTag | OFF: (${tgt.dxPx}, ${tgt.dyPx})px | TEAM SKIPPED: ${tgt.teammatesSkipped}"
                         } else {
                             "STATE: NOT TRACKING | METHOD: NONE | OFF: (0, 0)px | TEAM SKIPPED: 0"
                         },

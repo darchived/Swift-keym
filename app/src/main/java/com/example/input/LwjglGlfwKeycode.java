@@ -9,7 +9,7 @@ import java.util.List;
 
 /**
  * Self-contained LWJGL / GLFW keycode definitions and Android KeyEvent mapper
- * replacing MojoLauncher's native GLFW dependency.
+ * including Mouse side buttons, Virtual Gamepad binds, and Widget spawn codes.
  */
 public final class LwjglGlfwKeycode {
 
@@ -23,6 +23,38 @@ public final class LwjglGlfwKeycode {
     public static final int SPECIALBTN_SCROLLDOWN = -7;
     public static final int SPECIALBTN_MENU = -8;
     public static final int SPECIALBTN_TOGGLEGYRO = -9;
+    public static final int SPECIALBTN_MOUSEFWD = -10;   // MB4 Forward (BTN_SIDE)
+    public static final int SPECIALBTN_MOUSEBACK = -11;  // MB5 Back (BTN_EXTRA)
+
+    // Virtual Gamepad Bind Codes (-20 .. -42)
+    public static final int GAMEPAD_A = -20;
+    public static final int GAMEPAD_B = -21;
+    public static final int GAMEPAD_X = -22;
+    public static final int GAMEPAD_Y = -23;
+    public static final int GAMEPAD_LB = -24;
+    public static final int GAMEPAD_RB = -25;
+    public static final int GAMEPAD_LT = -26;
+    public static final int GAMEPAD_RT = -27;
+    public static final int GAMEPAD_DPAD_UP = -28;
+    public static final int GAMEPAD_DPAD_DOWN = -29;
+    public static final int GAMEPAD_DPAD_LEFT = -30;
+    public static final int GAMEPAD_DPAD_RIGHT = -31;
+    public static final int GAMEPAD_DPAD_INTEGRATED = -32;
+    public static final int GAMEPAD_LSTICK = -33;
+    public static final int GAMEPAD_RSTICK = -34;
+    public static final int GAMEPAD_L3 = -35;
+    public static final int GAMEPAD_R3 = -36;
+    public static final int GAMEPAD_TOUCHPAD = -37;
+    public static final int GAMEPAD_SELECT = -38;
+    public static final int GAMEPAD_HOME = -39;
+    public static final int GAMEPAD_MENU = -40;
+    public static final int GAMEPAD_SHARE = -41;
+    public static final int GAMEPAD_MIC_MUTE = -42;
+
+    // Widget / Toggle quick-spawn codes (-50 .. -52)
+    public static final int SPECIALBTN_VIRTUAL_MOUSE_PAD = -50;
+    public static final int SPECIALBTN_GAMEPAD_AIM_LOOK = -51;
+    public static final int SPECIALBTN_RPAD = -52;
 
     // GLFW Keycodes
     public static final int GLFW_KEY_UNKNOWN = 0;
@@ -150,11 +182,41 @@ public final class LwjglGlfwKeycode {
         add(SPECIALBTN_MOUSEPRI, -1, "Mouse Left (MB1)");
         add(SPECIALBTN_MOUSESEC, -1, "Mouse Right (MB2)");
         add(SPECIALBTN_MOUSEMID, -1, "Mouse Middle (MB3)");
+        add(SPECIALBTN_MOUSEFWD, -1, "Mouse Forward (MB4)");
+        add(SPECIALBTN_MOUSEBACK, -1, "Mouse Back (MB5)");
         add(SPECIALBTN_SCROLLUP, -1, "Scroll Up");
         add(SPECIALBTN_SCROLLDOWN, -1, "Scroll Down");
         add(SPECIALBTN_TOGGLECTRL, -1, "Toggle HUD");
         add(SPECIALBTN_TOGGLEGYRO, -1, "Toggle Gyro");
         add(SPECIALBTN_KEYBOARD, -1, "Virtual Keyboard");
+        add(SPECIALBTN_VIRTUAL_MOUSE_PAD, -1, "Virtual Mouse Pad");
+        add(SPECIALBTN_GAMEPAD_AIM_LOOK, -1, "Gamepad Aim Look");
+        add(SPECIALBTN_RPAD, -1, "R-Pad");
+
+        // Virtual Gamepad entries
+        add(GAMEPAD_A, -1, "GP A");
+        add(GAMEPAD_B, -1, "GP B");
+        add(GAMEPAD_X, -1, "GP X");
+        add(GAMEPAD_Y, -1, "GP Y");
+        add(GAMEPAD_LB, -1, "GP LB");
+        add(GAMEPAD_RB, -1, "GP RB");
+        add(GAMEPAD_LT, -1, "GP LT");
+        add(GAMEPAD_RT, -1, "GP RT");
+        add(GAMEPAD_DPAD_UP, -1, "D-Up");
+        add(GAMEPAD_DPAD_DOWN, -1, "D-Down");
+        add(GAMEPAD_DPAD_LEFT, -1, "D-Left");
+        add(GAMEPAD_DPAD_RIGHT, -1, "D-Right");
+        add(GAMEPAD_DPAD_INTEGRATED, -1, "D-Pad");
+        add(GAMEPAD_LSTICK, -1, "L-Stick");
+        add(GAMEPAD_RSTICK, -1, "R-Stick");
+        add(GAMEPAD_L3, -1, "GP L3");
+        add(GAMEPAD_R3, -1, "GP R3");
+        add(GAMEPAD_TOUCHPAD, -1, "GP Touchpad");
+        add(GAMEPAD_SELECT, -1, "GP Select");
+        add(GAMEPAD_HOME, -1, "GP Home");
+        add(GAMEPAD_MENU, -1, "GP Menu");
+        add(GAMEPAD_SHARE, -1, "GP Share");
+        add(GAMEPAD_MIC_MUTE, -1, "Mic Mute");
 
         // Common gaming keys first for convenience
         add(GLFW_KEY_W, KeyEvent.KEYCODE_W, "W");
@@ -268,6 +330,19 @@ public final class LwjglGlfwKeycode {
         }
         KEY_NAMES.put(glfwCode, label);
         KEY_ENTRIES.add(new KeyEntry(glfwCode, label));
+    }
+
+    public static boolean isGamepadCode(int keycode) {
+        return keycode <= GAMEPAD_A && keycode >= GAMEPAD_MIC_MUTE;
+    }
+
+    public static boolean isWidgetSpawnCode(int keycode) {
+        return keycode == GAMEPAD_DPAD_INTEGRATED
+                || keycode == GAMEPAD_LSTICK
+                || keycode == GAMEPAD_RSTICK
+                || keycode == SPECIALBTN_VIRTUAL_MOUSE_PAD
+                || keycode == SPECIALBTN_GAMEPAD_AIM_LOOK
+                || keycode == SPECIALBTN_RPAD;
     }
 
     public static int toAndroidKeyCode(int glfwCode) {

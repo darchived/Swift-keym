@@ -37,7 +37,8 @@ data class AiTargetTelemetry(
     val confidencePct: Int,
     val teammatesSkipped: Int,
     val isTracking: Boolean,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val estimatedDistanceM: Int = 0
 )
 
 /**
@@ -152,7 +153,8 @@ class AiAimVisionAnalyzer(
         val confidencePct: Int,
         val method: String,
         val timestampMs: Long,
-        val distToCrosshair: Float = 0f
+        val distToCrosshair: Float = 0f,
+        val estimatedDistanceM: Int = 0
     )
 
     private data class ResolvedTarget(
@@ -161,7 +163,8 @@ class AiAimVisionAnalyzer(
         val distToCrosshair: Float,
         val confidencePct: Int,
         val method: String,
-        val label: String
+        val label: String,
+        val estimatedDistanceM: Int = 0
     )
 
     private var pixelBuffer = IntArray(0)
@@ -294,6 +297,8 @@ class AiAimVisionAnalyzer(
         val strength = ControlLayoutManager.getAiAimStrength(context)
         val teamFilterEnabled = ControlLayoutManager.isAiTeamFilterEnabled(context)
         val fovRadiusScreenPx = ControlLayoutManager.getAiFovRadiusPx(context)
+        val maxTargetDistanceMeters = ControlLayoutManager.getAiMaxTargetDistance(context)
+        val smoothingFactor = ControlLayoutManager.getAiSmoothingFactor(context)
 
         // Match real WindowManager display span orientation to captured frame orientation
         val realW = ControlLayoutManager.getRealScreenWidth(context)
@@ -316,11 +321,11 @@ class AiAimVisionAnalyzer(
         // on a broad character-context crop so heads/torsos aren't clipped off.
         if (!poseInFlight && (now - lastPoseRequestMs >= 80L)) {
             lastPoseRequestMs = now
-            runPoseOnContextCrop(bitmap, centerX, centerY, fovRadiusScaled, teamFilterEnabled)
+            runPoseOnContextCrop(bitmap, centerX, centerY, fovRadiusScaled, teamFilterEnabled, maxTargetDistanceMeters)
         }
         if (!objInFlight && (now - lastObjRequestMs >= 75L)) {
             lastObjRequestMs = now
-            runObjectDetectionOnContextCrop(bitmap, centerX, centerY, fovRadiusScaled, teamFilterEnabled)
+            runObjectDetectionOnContextCrop(bitmap, centerX, centerY, fovRadiusScaled, teamFilterEnabled, maxTargetDistanceMeters)
         }
 
         val scanR = fovRadiusScaled.toInt().coerceAtLeast(4)
@@ -651,6 +656,13 @@ class AiAimVisionAnalyzer(
                 val ty = box.aimPointY
                 val dist = hypot((tx - centerX).toDouble(), (ty - centerY).toDouble()).toFloat()
                 if (dist <= fovRadiusScaled) {
+                    val refH = h * 0.22f
+                    val apparentH = max(4f, box.height.toFloat() / captureScale)
+                    val estMeters = ((refH * 10f) / apparentH).roundToInt().coerceIn(3, 200)
+                    if (estMeters > maxTargetDistanceMeters) {
+                        continue
+                    }
+
                     val conf = ((box.pixelCount.toFloat() / 24f).coerceIn(0.62f, 0.96f) * 100f).roundToInt()
                     val method = when {
                         box.redAccentCount >= 3 -> "AI-HOSTILE"
@@ -664,7 +676,8 @@ class AiAimVisionAnalyzer(
                             distToCrosshair = dist,
                             confidencePct = conf,
                             method = method,
-                            label = "Person Inside FOV"
+                            label = "Person Inside FOV",
+                            estimatedDistanceM = estMeters
                         )
                     )
                 }
@@ -675,6 +688,7 @@ class AiAimVisionAnalyzer(
         val poseSnapshot = latestPoseTargets
         for (pt in poseSnapshot) {
             if (now - pt.timestampMs > 280L) continue
+            if (pt.estimatedDistanceM > 0 && pt.estimatedDistanceM > maxTargetDistanceMeters) continue
             val pDist = hypot((pt.x - centerX).toDouble(), (pt.y - centerY).toDouble()).toFloat()
             if (pDist <= fovRadiusScaled) {
                 val mergeIdx = resolvedCandidates.indexOfFirst {
@@ -685,13 +699,15 @@ class AiAimVisionAnalyzer(
                     val mx = pt.x * 0.60f + existing.x * 0.40f
                     val my = pt.y * 0.60f + existing.y * 0.40f
                     val mDist = hypot((mx - centerX).toDouble(), (my - centerY).toDouble()).toFloat()
+                    val mergedDistM = if (pt.estimatedDistanceM > 0) pt.estimatedDistanceM else existing.estimatedDistanceM
                     resolvedCandidates[mergeIdx] = ResolvedTarget(
                         x = mx,
                         y = my,
                         distToCrosshair = mDist,
                         confidencePct = max(existing.confidencePct, pt.confidencePct),
                         method = "ML-POSE+CV",
-                        label = "Person Locked (AI Pose)"
+                        label = "Person Locked (AI Pose)",
+                        estimatedDistanceM = mergedDistM
                     )
                 } else {
                     resolvedCandidates.add(
@@ -701,7 +717,8 @@ class AiAimVisionAnalyzer(
                             distToCrosshair = pDist,
                             confidencePct = pt.confidencePct,
                             method = pt.method,
-                            label = "Person Locked (AI Pose)"
+                            label = "Person Locked (AI Pose)",
+                            estimatedDistanceM = pt.estimatedDistanceM
                         )
                     )
                 }
@@ -712,6 +729,7 @@ class AiAimVisionAnalyzer(
         val objSnapshot = latestObjectTargets
         for (ot in objSnapshot) {
             if (now - ot.timestampMs > 280L) continue
+            if (ot.estimatedDistanceM > 0 && ot.estimatedDistanceM > maxTargetDistanceMeters) continue
             val oDist = hypot((ot.x - centerX).toDouble(), (ot.y - centerY).toDouble()).toFloat()
             if (oDist <= fovRadiusScaled) {
                 val mergeIdx = resolvedCandidates.indexOfFirst {
@@ -723,13 +741,15 @@ class AiAimVisionAnalyzer(
                     val mx = if (keepPose) existing.x else ot.x * 0.55f + existing.x * 0.45f
                     val my = if (keepPose) existing.y else ot.y * 0.55f + existing.y * 0.45f
                     val mDist = hypot((mx - centerX).toDouble(), (my - centerY).toDouble()).toFloat()
+                    val mergedDistM = if (ot.estimatedDistanceM > 0) ot.estimatedDistanceM else existing.estimatedDistanceM
                     resolvedCandidates[mergeIdx] = ResolvedTarget(
                         x = mx,
                         y = my,
                         distToCrosshair = mDist,
                         confidencePct = max(existing.confidencePct, ot.confidencePct),
                         method = if (keepPose) "ML-POSE+OBJ" else "ML-OBJ+CV",
-                        label = "Person Locked (AI Vision)"
+                        label = "Person Locked (AI Vision)",
+                        estimatedDistanceM = mergedDistM
                     )
                 } else {
                     resolvedCandidates.add(
@@ -739,7 +759,8 @@ class AiAimVisionAnalyzer(
                             distToCrosshair = oDist,
                             confidencePct = ot.confidencePct,
                             method = ot.method,
-                            label = "Person Locked (AI Object)"
+                            label = "Person Locked (AI Object)",
+                            estimatedDistanceM = ot.estimatedDistanceM
                         )
                     )
                 }
@@ -801,8 +822,9 @@ class AiAimVisionAnalyzer(
         val continuingSameTarget = hasLastLock &&
             hypot((chosen.x - lastLockX).toDouble(), (chosen.y - lastLockY).toDouble()) <= max(14f, fovRadiusScaled * 0.28f)
         if (continuingSameTarget) {
-            // Smooth center-tracking EMA weighted by real elapsed nanoseconds
-            val smoothAlpha = (1.0f - exp(-dtSec / 0.028f)).coerceIn(0.28f, 0.85f)
+            // Adaptive smoothing factor: 1.0 (snap) -> tau=0.010s; 10.0 (anti-jitter) -> tau=0.055s
+            val tau = 0.008f + (smoothingFactor / 10.0f) * 0.048f
+            val smoothAlpha = (1.0f - exp(-dtSec / tau)).coerceIn(0.18f, 0.95f)
             smoothedLockX += (chosen.x - smoothedLockX) * smoothAlpha
             smoothedLockY += (chosen.y - smoothedLockY) * smoothAlpha
         } else {
@@ -813,11 +835,16 @@ class AiAimVisionAnalyzer(
         lastLockX = chosen.x
         lastLockY = chosen.y
 
-        // 5. Convert capture-space delta -> display-space offset & steer crosshair smoothly onto player
+        // 5. Convert capture-space delta -> display-space offset with calibration mapping
+        val calScaleX = ControlLayoutManager.getCalibrationScaleX(context)
+        val calScaleY = ControlLayoutManager.getCalibrationScaleY(context)
+        val calOffX = ControlLayoutManager.getCalibrationOffsetX(context)
+        val calOffY = ControlLayoutManager.getCalibrationOffsetY(context)
+
         val rawDx = smoothedLockX - centerX
         val rawDy = smoothedLockY - centerY
-        val screenDx = rawDx / captureScale
-        val screenDy = rawDy / captureScale
+        val screenDx = (rawDx / captureScale) * calScaleX + calOffX
+        val screenDy = (rawDy / captureScale) * calScaleY + calOffY
         val screenDist = hypot(screenDx.toDouble(), screenDy.toDouble()).toFloat()
 
         val deadzoneScreenPx = 2.5f
@@ -858,28 +885,35 @@ class AiAimVisionAnalyzer(
             confidencePct = chosen.confidencePct,
             teammatesSkipped = teammatesSkipped,
             isTracking = true,
-            timestampMs = now
+            timestampMs = now,
+            estimatedDistanceM = chosen.estimatedDistanceM
         )
+        val distSuffix = if (chosen.estimatedDistanceM > 0) " ~${chosen.estimatedDistanceM}m" else ""
         AiVisionTerminalBus.updateStatus(
-            "ONLINE • TRACKING (${chosen.method} ${screenDist.roundToInt()}px | Str=${String.format(Locale.US, "%.1f", strength)})",
+            "ONLINE • TRACKING (${chosen.method}$distSuffix ${screenDist.roundToInt()}px | Str=${String.format(Locale.US, "%.1f", strength)})",
             true,
             telemetry
         )
 
         if (now - lastLogEmitMs >= 320L) {
             lastLogEmitMs = now
+            val calNotice = if (ControlLayoutManager.isScreenCalibrated(context)) {
+                String.format(Locale.US, " • Cal=(%.2fx,%.2fx)", calScaleX, calScaleY)
+            } else ""
             AiVisionTerminalBus.appendLog(
                 String.format(
                     Locale.US,
-                    "TRACKING [%s]: closest=%dpx • conf=%d%% • off=(%+d,%+d)px • steer=(%.1f,%.1f) • str=%.1f",
+                    "TRACKING [%s%s]: closest=%dpx • conf=%d%% • off=(%+d,%+d)px • steer=(%.1f,%.1f) • str=%.1f%s",
                     chosen.method,
+                    distSuffix,
                     screenDist.roundToInt(),
                     chosen.confidencePct,
                     screenDx.roundToInt(),
                     screenDy.roundToInt(),
                     steerX,
                     steerY,
-                    strength
+                    strength,
+                    calNotice
                 )
             )
         }
@@ -890,7 +924,8 @@ class AiAimVisionAnalyzer(
         centerX: Float,
         centerY: Float,
         fovRadiusScaled: Float,
-        teamFilterEnabled: Boolean
+        teamFilterEnabled: Boolean,
+        maxTargetDistanceMeters: Int
     ) {
         val detector = getPoseDetector() ?: return
         if (source.isRecycled) return
@@ -965,6 +1000,19 @@ class AiAimVisionAnalyzer(
                     }
 
                     if (aimPoint != null) {
+                        val refH = source.height * 0.22f
+                        val apparentSpan = when {
+                            ls != null && lh != null -> abs(ls.position.y - lh.position.y) * mapScaleY
+                            nose != null && lh != null -> abs(nose.position.y - lh.position.y) * mapScaleY
+                            ls != null && rs != null -> abs(ls.position.x - rs.position.x) * 2.2f * mapScaleX
+                            else -> 28f
+                        }
+                        val estMeters = ((refH * 10f) / max(6f, apparentSpan)).roundToInt().coerceIn(3, 200)
+                        if (estMeters > maxTargetDistanceMeters) {
+                            latestPoseTargets = emptyList()
+                            return@addOnSuccessListener
+                        }
+
                         val fullX = cropLeft + aimPoint.first * mapScaleX
                         val fullY = cropTop + aimPoint.second * mapScaleY
                         val dist = hypot((fullX - centerX).toDouble(), (fullY - centerY).toDouble()).toFloat()
@@ -991,7 +1039,9 @@ class AiAimVisionAnalyzer(
                                         y = fullY,
                                         confidencePct = aimPoint.third.coerceIn(55, 99),
                                         method = "ML-POSE",
-                                        timestampMs = SystemClock.uptimeMillis()
+                                        timestampMs = SystemClock.uptimeMillis(),
+                                        distToCrosshair = dist,
+                                        estimatedDistanceM = estMeters
                                     )
                                 )
                             } else {
@@ -1023,7 +1073,8 @@ class AiAimVisionAnalyzer(
         centerX: Float,
         centerY: Float,
         fovRadiusScaled: Float,
-        teamFilterEnabled: Boolean
+        teamFilterEnabled: Boolean,
+        maxTargetDistanceMeters: Int
     ) {
         val detector = getObjectDetector() ?: return
         if (source.isRecycled) return
@@ -1070,6 +1121,7 @@ class AiAimVisionAnalyzer(
                         sourceWidth = source.width,
                         sourceHeight = source.height,
                         teamFilterEnabled = teamFilterEnabled,
+                        maxTargetDistanceMeters = maxTargetDistanceMeters,
                         nowMs = SystemClock.uptimeMillis()
                     )
                 }
@@ -1089,7 +1141,8 @@ class AiAimVisionAnalyzer(
 
     /**
      * Proximity-based target selection over ML Kit's DetectedObject result set strictly within
-     * the configured FOV circle, ordered closest-to-crosshair first for smooth center-tracking.
+     * the configured FOV circle, ordered closest-to-crosshair first for smooth center-tracking,
+     * filtering out targets exceeding maxTargetDistanceMeters or occluded behind cover.
      */
     internal fun selectClosestObjectsInFov(
         objects: List<DetectedObject>,
@@ -1105,6 +1158,7 @@ class AiAimVisionAnalyzer(
         sourceWidth: Int,
         sourceHeight: Int,
         teamFilterEnabled: Boolean,
+        maxTargetDistanceMeters: Int = 150,
         nowMs: Long = SystemClock.uptimeMillis()
     ): List<CachedAiTarget> {
         if (objects.isEmpty()) return emptyList()
@@ -1127,6 +1181,13 @@ class AiAimVisionAnalyzer(
                 bottom >= centerY + fovRadiusScaled * 0.78f &&
                 bw >= fovRadiusScaled * 0.55f
             ) {
+                continue
+            }
+
+            val refH = sourceHeight * 0.22f
+            val estMeters = ((refH * 10f) / max(6f, bh)).roundToInt().coerceIn(3, 200)
+            if (estMeters > maxTargetDistanceMeters) {
+                // Beyond max target distance or occluded behind cover
                 continue
             }
 
@@ -1160,7 +1221,8 @@ class AiAimVisionAnalyzer(
                             confidencePct = (topConf * 100f).roundToInt().coerceIn(60, 98),
                             method = "ML-OBJ",
                             timestampMs = nowMs,
-                            distToCrosshair = dist
+                            distToCrosshair = dist,
+                            estimatedDistanceM = estMeters
                         )
                     )
                 }

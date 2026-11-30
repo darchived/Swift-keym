@@ -7,15 +7,16 @@ import android.graphics.Paint;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.widget.FrameLayout;
 
 import com.example.customcontrols.utils.ControlUtils;
 import com.example.input.InputBridge;
 import com.example.input.LwjglGlfwKeycode;
 
 /**
- * Analog WASD virtual joystick adapted from MojoLauncher's ControlJoystick.
- * Supports multi-touch pointer isolation, dynamic origin or fixed center, and Forward Sprint Lock.
+ * Analog virtual joystick supporting:
+ * - Mode 0: WASD + optional Sprint Forward Lock
+ * - Mode 1: Gamepad Left Analog Stick (ABS_X / ABS_Y)
+ * - Mode 2: Gamepad Right Analog Stick (ABS_RX / ABS_RY)
  */
 @SuppressLint("ViewConstructor")
 public class ControlJoystick extends View implements ControlInterface {
@@ -27,6 +28,7 @@ public class ControlJoystick extends View implements ControlInterface {
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint knobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private float originX;
     private float originY;
@@ -61,6 +63,10 @@ public class ControlJoystick extends View implements ControlInterface {
         lockPaint.setStyle(Paint.Style.STROKE);
         lockPaint.setColor(0xCCFFB300);
         lockPaint.setStrokeWidth(ControlUtils.dpToPx(context, 2f));
+        badgeTextPaint.setColor(0xFF1E1E1E);
+        badgeTextPaint.setTextAlign(Paint.Align.CENTER);
+        badgeTextPaint.setFakeBoldText(true);
+        badgeTextPaint.setTextSize(ControlUtils.dpToPx(context, 10.5f));
 
         updateProperties();
     }
@@ -137,8 +143,9 @@ public class ControlJoystick extends View implements ControlInterface {
         canvas.drawCircle(cx, cy, radius, bgPaint);
         canvas.drawCircle(cx, cy, radius, strokePaint);
 
-        // Sprint lock indicator at top edge
-        if (mProperties.forwardLock && (isTracking || sprintLocked)) {
+        // Sprint lock indicator at top edge (WASD mode only)
+        if (mProperties.stickMode == ControlJoystickData.MODE_WASD
+                && mProperties.forwardLock && (isTracking || sprintLocked)) {
             float lockY = Math.max(ControlUtils.dpToPx(getContext(), 10f), cy - radius * 1.05f);
             float lockR = ControlUtils.dpToPx(getContext(), 11f);
             lockPaint.setColor(sprintLocked ? 0xFFFFFFFF : 0xAAE0E0E0);
@@ -157,6 +164,14 @@ public class ControlJoystick extends View implements ControlInterface {
         float knobRadius = radius * 0.42f;
         knobPaint.setAlpha(isTracking || sprintLocked ? 230 : 165);
         canvas.drawCircle(knobX, knobY, knobRadius, knobPaint);
+
+        // LS / RS badge on knob for Gamepad analog sticks
+        if (mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_LEFT_STICK
+                || mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK) {
+            String badge = mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK ? "RS" : "LS";
+            float baselineY = knobY - ((badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f);
+            canvas.drawText(badge, knobX, baselineY, badgeTextPaint);
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -300,7 +315,8 @@ public class ControlJoystick extends View implements ControlInterface {
 
     private void finishJoystickTracking(float releaseY, float radius) {
         isTracking = false;
-        if (mProperties.forwardLock && (releaseY - originY) < -radius * 1.15f) {
+        if (mProperties.stickMode == ControlJoystickData.MODE_WASD
+                && mProperties.forwardLock && (releaseY - originY) < -radius * 1.15f) {
             sprintLocked = true;
             knobX = getWidth() / 2f;
             knobY = Math.max(ControlUtils.dpToPx(getContext(), 10f), getHeight() / 2f - radius * 1.15f);
@@ -325,6 +341,26 @@ public class ControlJoystick extends View implements ControlInterface {
         float cy = getHeight() / 2f;
         knobX = cx + clampedDist * (float) Math.cos(angle);
         knobY = cy + clampedDist * (float) Math.sin(angle);
+
+        if (mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_LEFT_STICK
+                || mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK) {
+            boolean isRight = (mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK);
+            float normX = ControlUtils.clamp(dx / radius, -1f, 1f);
+            float normY = ControlUtils.clamp(dy / radius, -1f, 1f);
+            float radialMag = (float) Math.hypot(normX, normY);
+            if (radialMag < 0.08f) {
+                InputBridge.sendGamepadStick(isRight, 0, 0);
+            } else {
+                if (radialMag > 1f) {
+                    normX /= radialMag;
+                    normY /= radialMag;
+                }
+                int axisX = Math.round(normX * 32767f);
+                int axisY = Math.round(normY * 32767f);
+                InputBridge.sendGamepadStick(isRight, axisX, axisY);
+            }
+            return;
+        }
 
         float normX = dx / radius;
         float normY = dy / radius;
@@ -369,7 +405,13 @@ public class ControlJoystick extends View implements ControlInterface {
             isTracking = false;
             knobX = getWidth() / 2f;
             knobY = getHeight() / 2f;
-            applyDirectionalKeys(false, false, false, false, false);
+            if (mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_LEFT_STICK) {
+                InputBridge.sendGamepadStick(false, 0, 0);
+            } else if (mProperties.stickMode == ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK) {
+                InputBridge.sendGamepadStick(true, 0, 0);
+            } else {
+                applyDirectionalKeys(false, false, false, false, false);
+            }
             invalidate();
         }
     }

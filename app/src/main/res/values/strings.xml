@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Swift KeyM</string>
-    <string name="app_credits">Swift KeyM 1.0.5-aim-assist • Created by St3rlight • Team StarDevs</string>
+    <string name="app_credits">Swift KeyM 1.0.6-new • Created by St3rlight • Team StarDevs</string>
     <string name="editor_activity_title">Swift KeyM Editor</string>
 
     <!-- Overlay & Service -->
@@ -71,8 +71,9 @@
 
     <!-- Visual Bind Picker -->
     <string name="bind_picker_title">Swift KeyM Bind Picker</string>
-    <string name="bind_tab_key">Key</string>
-    <string name="bind_tab_mouse">Mouse</string>
+    <string name="bind_tab_key">KEYB</string>
+    <string name="bind_tab_gamepad">GAMEPAD</string>
+    <string name="bind_tab_mouse">MOUSE</string>
     <string name="bind_tab_overlay">Overlay</string>
     <string name="bind_clear">Delete Keybind</string>
     <string name="bind_close">Close</string>

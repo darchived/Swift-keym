@@ -4,7 +4,9 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -17,10 +19,10 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.Button;
-import android.widget.FrameLayout;
 
 import com.example.customcontrols.utils.ControlUtils;
 import com.example.input.InputBridge;
+import com.example.input.LwjglGlfwKeycode;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -111,7 +113,81 @@ public class ControlButton extends Button implements ControlInterface {
                 return;
             }
         }
+        if (isDpadControl()) {
+            setText("");
+            return;
+        }
         setText(primary);
+    }
+
+    private boolean isDpadControl() {
+        return mProperties.isIntegratedDpad
+                || (mProperties.keycodes != null && mProperties.keycodes.length > 0
+                && mProperties.keycodes[0] == LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED);
+    }
+
+    private final Paint dpadPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int currentHatX = 0;
+    private int currentHatY = 0;
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (!isDpadControl()) return;
+        float w = getWidth();
+        float h = getHeight();
+        if (w <= 8f || h <= 8f) return;
+
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
+        float armHalf = Math.min(w, h) * 0.34f;
+        float barHalf = Math.min(w, h) * 0.12f;
+
+        dpadPaint.setStyle(Paint.Style.STROKE);
+        dpadPaint.setStrokeWidth(ControlUtils.dpToPx(getContext(), 1.8f));
+        dpadPaint.setColor(0xFFFFFFFF);
+
+        // Draw crisp cross outline
+        canvas.drawRoundRect(cx - barHalf, cy - armHalf, cx + barHalf, cy + armHalf, 4f, 4f, dpadPaint);
+        canvas.drawRoundRect(cx - armHalf, cy - barHalf, cx + armHalf, cy + barHalf, 4f, 4f, dpadPaint);
+
+        // Highlight active direction quadrant
+        if (currentHatX != 0 || currentHatY != 0) {
+            dpadPaint.setStyle(Paint.Style.FILL);
+            dpadPaint.setColor(0x99FFFFFF);
+            float hx = cx + currentHatX * armHalf * 0.58f;
+            float hy = cy + currentHatY * armHalf * 0.58f;
+            canvas.drawCircle(hx, hy, barHalf * 0.85f, dpadPaint);
+        }
+    }
+
+    private void updateDpadHatFromTouch(float px, float py) {
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+        float radius = Math.max(12f, Math.min(getWidth(), getHeight()) * 0.45f);
+        float dx = px - cx;
+        float dy = py - cy;
+        float dist = (float) Math.hypot(dx, dy);
+
+        int nextX = 0;
+        int nextY = 0;
+        if (dist > radius * 0.22f) {
+            double deg = Math.toDegrees(Math.atan2(dy, dx));
+            if (deg >= -22.5 && deg < 22.5) { nextX = 1; nextY = 0; }
+            else if (deg >= 22.5 && deg < 67.5) { nextX = 1; nextY = 1; }
+            else if (deg >= 67.5 && deg < 112.5) { nextX = 0; nextY = 1; }
+            else if (deg >= 112.5 && deg < 157.5) { nextX = -1; nextY = 1; }
+            else if (deg >= 157.5 || deg < -157.5) { nextX = -1; nextY = 0; }
+            else if (deg >= -157.5 && deg < -112.5) { nextX = -1; nextY = -1; }
+            else if (deg >= -112.5 && deg < -67.5) { nextX = 0; nextY = -1; }
+            else { nextX = 1; nextY = -1; }
+        }
+        if (nextX != currentHatX || nextY != currentHatY) {
+            currentHatX = nextX;
+            currentHatY = nextY;
+            InputBridge.sendGamepadHat(nextX, nextY);
+            invalidate();
+        }
     }
 
     public void applyEffectiveOpacity() {
@@ -422,6 +498,14 @@ public class ControlButton extends Button implements ControlInterface {
                         || event.findPointerIndex(activePointerId) < 0) {
                     activePointerId = pid;
 
+                    // 0. 8-Way Integrated D-Pad
+                    if (isDpadControl()) {
+                        mIsPressed = true;
+                        applyBackgroundDrawable();
+                        updateDpadHatFromTouch(event.getX(idx), event.getY(idx));
+                        return true;
+                    }
+
                     // 1. 8-Direction Radial Quick Wheel
                     if (mProperties.isRadialWheel) {
                         mIsPressed = true;
@@ -523,6 +607,14 @@ public class ControlButton extends Button implements ControlInterface {
             }
 
             case MotionEvent.ACTION_MOVE: {
+                if (isDpadControl() && activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    int idx = event.findPointerIndex(activePointerId);
+                    if (idx >= 0) {
+                        updateDpadHatFromTouch(event.getX(idx), event.getY(idx));
+                    }
+                    return true;
+                }
+
                 if (mProperties.isRadialWheel && activePointerId != MotionEvent.INVALID_POINTER_ID) {
                     int idx = event.findPointerIndex(activePointerId);
                     if (idx >= 0) {
@@ -629,6 +721,16 @@ public class ControlButton extends Button implements ControlInterface {
         passThruDragging = false;
         mParentLayout.notifyVirtualMouseTouchActivity();
 
+        if (isDpadControl()) {
+            mIsPressed = false;
+            currentHatX = 0;
+            currentHatY = 0;
+            InputBridge.sendGamepadHat(0, 0);
+            applyBackgroundDrawable();
+            invalidate();
+            return;
+        }
+
         if (mProperties.isRadialWheel) {
             mIsPressed = false;
             applyBackgroundDrawable();
@@ -692,6 +794,15 @@ public class ControlButton extends Button implements ControlInterface {
         passThruPointerId = MotionEvent.INVALID_POINTER_ID;
         passThruDragging = false;
         macroHandler.removeCallbacks(dualLongPressRunnable);
+        if (isDpadControl() && (currentHatX != 0 || currentHatY != 0 || mIsPressed)) {
+            mIsPressed = false;
+            currentHatX = 0;
+            currentHatY = 0;
+            InputBridge.sendGamepadHat(0, 0);
+            applyBackgroundDrawable();
+            invalidate();
+            return;
+        }
         if (mProperties.isRadialWheel) {
             mParentLayout.notifyReleaseRadialWheel();
         }

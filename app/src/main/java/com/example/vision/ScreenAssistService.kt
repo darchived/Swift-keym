@@ -20,6 +20,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -31,6 +33,8 @@ import kotlin.math.roundToInt
 /**
  * Dedicated foreground MediaProjection service (Android 14+ compliant) for
  * real-time AI screen vision & FOV-circle person tracking.
+ * Dynamically swaps ImageReader surfaces + VirtualDisplay geometry on rotation
+ * without recreating the single-use MediaProjection or VirtualDisplay.
  */
 class ScreenAssistService : Service() {
 
@@ -42,22 +46,53 @@ class ScreenAssistService : Service() {
 
         private const val CHANNEL_ID = "swift_keym_ai_vision_channel"
         private const val NOTIF_ID = 4109
+        private const val MAX_CAPTURE_MAJOR_PX = 960f
 
         @Volatile
         var steerSink: ((Float, Float) -> Unit)? = null
+
+        /**
+         * Computes aspect-preserving capture size where the longer display axis is capped at 960px,
+         * preserving portrait (e.g. 540x960) or landscape (e.g. 960x432) orientation.
+         */
+        @JvmStatic
+        fun computeTargetCaptureSize(rawWidth: Int, rawHeight: Int): Pair<Int, Int> {
+            val safeW = rawWidth.coerceAtLeast(1)
+            val safeH = rawHeight.coerceAtLeast(1)
+            val scale = (MAX_CAPTURE_MAJOR_PX / maxOf(safeW, safeH).toFloat()).coerceAtMost(1.0f)
+            val targetW = (safeW * scale).roundToInt().coerceAtLeast(240)
+            val targetH = (safeH * scale).roundToInt().coerceAtLeast(240)
+            return targetW to targetH
+        }
     }
 
+    private val captureLock = Any()
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var displayManager: DisplayManager? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var analyzer: AiAimVisionAnalyzer? = null
     private var reusableBitmap: Bitmap? = null
+    private var safeByteBuffer: java.nio.ByteBuffer? = null
 
+    @Volatile
     private var captureWidth = 960
+    @Volatile
     private var captureHeight = 540
     private var screenDensityDpi = 320
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            val (fullW, fullH) = readCurrentDisplayBounds()
+            swapImageReaderAndResizeDisplay(fullW, fullH, reason = "ROTATION")
+        }
+    }
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -67,19 +102,8 @@ class ScreenAssistService : Service() {
 
         override fun onCapturedContentResize(width: Int, height: Int) {
             super.onCapturedContentResize(width, height)
-            try {
-                if (width > 0 && height > 0) {
-                    val aspect = width.toFloat() / height.toFloat()
-                    val nextW = 960
-                    val nextH = (nextW / aspect).roundToInt().coerceIn(360, 1080)
-                    if (nextW != captureWidth || nextH != captureHeight) {
-                        captureWidth = nextW
-                        captureHeight = nextH
-                        virtualDisplay?.resize(captureWidth, captureHeight, screenDensityDpi)
-                    }
-                }
-            } catch (t: Throwable) {
-                AiVisionTerminalBus.appendLog("WARN: onCapturedContentResize safe ignore: ${t.message}")
+            if (width > 0 && height > 0) {
+                swapImageReaderAndResizeDisplay(width, height, reason = "CONTENT_RESIZE")
             }
         }
     }
@@ -109,6 +133,19 @@ class ScreenAssistService : Service() {
         startMediaProjectionForeground()
         startCapturePipeline(resultCode, data)
         return START_NOT_STICKY
+    }
+
+    private fun readCurrentDisplayBounds(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width().coerceAtLeast(1) to b.height().coerceAtLeast(1)
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        }
     }
 
     private fun startMediaProjectionForeground() {
@@ -152,24 +189,20 @@ class ScreenAssistService : Service() {
     private fun startCapturePipeline(resultCode: Int, data: Intent) {
         teardownCapture()
 
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val (fullW, fullH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val b = wm.currentWindowMetrics.bounds
-            b.width().coerceAtLeast(1) to b.height().coerceAtLeast(1)
-        } else {
-            resources.displayMetrics.widthPixels.coerceAtLeast(1) to resources.displayMetrics.heightPixels.coerceAtLeast(1)
-        }
+        val (fullW, fullH) = readCurrentDisplayBounds()
         screenDensityDpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
-
-        // Downscale capture to max 960px wide for ultra-fast 30fps on-device analysis
-        val scale = (960f / maxOf(fullW, fullH).toFloat()).coerceAtMost(1.0f)
-        captureWidth = (fullW * scale).roundToInt().coerceAtLeast(320)
-        captureHeight = (fullH * scale).roundToInt().coerceAtLeast(240)
+        val (targetW, targetH) = computeTargetCaptureSize(fullW, fullH)
+        captureWidth = targetW
+        captureHeight = targetH
 
         val thread = HandlerThread("SwiftKeyM-AiVision").apply { start() }
         captureThread = thread
         val handler = Handler(thread.looper)
         captureHandler = handler
+
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        displayManager = dm
+        dm.registerDisplayListener(displayListener, handler)
 
         analyzer = AiAimVisionAnalyzer(this) { dx, dy ->
             val sink = steerSink
@@ -215,8 +248,6 @@ class ScreenAssistService : Service() {
         }
     }
 
-    private var safeByteBuffer: java.nio.ByteBuffer? = null
-
     private fun getSafePaddedBuffer(capacity: Int): java.nio.ByteBuffer {
         var buf = safeByteBuffer
         if (buf == null || buf.capacity() < capacity) {
@@ -226,9 +257,8 @@ class ScreenAssistService : Service() {
         return buf
     }
 
-    private fun createReaderAndVirtualDisplay(projection: MediaProjection, handler: Handler) {
-        if (virtualDisplay != null) return
-        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 4)
+    private fun createConfiguredImageReader(width: Int, height: Int, handler: Handler): ImageReader {
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4)
         reader.setOnImageAvailableListener({ r ->
             val image = try {
                 r.acquireLatestImage()
@@ -237,20 +267,30 @@ class ScreenAssistService : Service() {
             } ?: return@setOnImageAvailableListener
 
             try {
+                val frameW: Int
+                val frameH: Int
+                val activeAnalyzer: AiAimVisionAnalyzer?
+                synchronized(captureLock) {
+                    if (r !== imageReader) return@setOnImageAvailableListener
+                    frameW = r.width
+                    frameH = r.height
+                    activeAnalyzer = analyzer
+                }
+
                 val planes = image.planes
                 if (planes.isNotEmpty()) {
                     val plane = planes[0]
                     val buffer = plane.buffer
-                    val pixelStride = plane.pixelStride
+                    val pixelStride = plane.pixelStride.coerceAtLeast(1)
                     val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * captureWidth
-                    val bmpWidth = captureWidth + (rowPadding / pixelStride.coerceAtLeast(1))
-                    val neededBytes = bmpWidth * captureHeight * 4
+                    val rowPadding = (rowStride - pixelStride * frameW).coerceAtLeast(0)
+                    val bmpWidth = frameW + (rowPadding / pixelStride)
+                    val neededBytes = bmpWidth * frameH * 4
 
                     var bmp = reusableBitmap
-                    if (bmp == null || bmp.width != bmpWidth || bmp.height != captureHeight || bmp.isRecycled) {
+                    if (bmp == null || bmp.width != bmpWidth || bmp.height != frameH || bmp.isRecycled) {
                         bmp?.recycle()
-                        bmp = Bitmap.createBitmap(bmpWidth, captureHeight, Bitmap.Config.ARGB_8888)
+                        bmp = Bitmap.createBitmap(bmpWidth, frameH, Bitmap.Config.ARGB_8888)
                         reusableBitmap = bmp
                     }
 
@@ -268,12 +308,12 @@ class ScreenAssistService : Service() {
                         bmp.copyPixelsFromBuffer(safeBuf)
                     }
 
-                    val cropped = if (bmpWidth == captureWidth) {
+                    val cropped = if (bmpWidth == frameW) {
                         bmp
                     } else {
-                        Bitmap.createBitmap(bmp, 0, 0, captureWidth, captureHeight)
+                        Bitmap.createBitmap(bmp, 0, 0, frameW, frameH)
                     }
-                    analyzer?.processBitmap(cropped)
+                    activeAnalyzer?.processBitmap(cropped)
                     if (cropped !== bmp) {
                         cropped.recycle()
                     }
@@ -286,7 +326,15 @@ class ScreenAssistService : Service() {
                 }
             }
         }, handler)
-        imageReader = reader
+        return reader
+    }
+
+    private fun createReaderAndVirtualDisplay(projection: MediaProjection, handler: Handler) {
+        if (virtualDisplay != null) return
+        val reader = createConfiguredImageReader(captureWidth, captureHeight, handler)
+        synchronized(captureLock) {
+            imageReader = reader
+        }
 
         virtualDisplay = projection.createVirtualDisplay(
             "SwiftKeyM-AiVision",
@@ -300,41 +348,70 @@ class ScreenAssistService : Service() {
         )
     }
 
-    private fun recreateReaderSurface() {
+    private fun swapImageReaderAndResizeDisplay(rawWidth: Int, rawHeight: Int, reason: String) {
         val vd = virtualDisplay ?: return
-        try {
-            vd.resize(captureWidth, captureHeight, screenDensityDpi)
-        } catch (_: Throwable) {
+        val handler = captureHandler ?: return
+        val (nextW, nextH) = computeTargetCaptureSize(rawWidth, rawHeight)
+
+        synchronized(captureLock) {
+            if (nextW == captureWidth && nextH == captureHeight) return
+            val oldReader = imageReader
+            try {
+                val newReader = createConfiguredImageReader(nextW, nextH, handler)
+                vd.setSurface(newReader.surface)
+                vd.resize(nextW, nextH, screenDensityDpi)
+                captureWidth = nextW
+                captureHeight = nextH
+                imageReader = newReader
+                reusableBitmap?.recycle()
+                reusableBitmap = null
+                try {
+                    oldReader?.setOnImageAvailableListener(null, null)
+                    oldReader?.close()
+                } catch (_: Throwable) {
+                }
+                AiVisionTerminalBus.appendLog("AI STATUS: RESIZED (${nextW}x${nextH}) • $reason")
+            } catch (t: Throwable) {
+                AiVisionTerminalBus.appendLog("WARN: Reader swap failed ($reason): ${t.message}")
+            }
         }
     }
 
     private fun teardownCapture() {
         AiVisionTerminalBus.setScreenVisionActive(false)
         try {
-            virtualDisplay?.release()
+            displayManager?.unregisterDisplayListener(displayListener)
         } catch (_: Throwable) {
         }
-        virtualDisplay = null
+        displayManager = null
 
-        try {
-            imageReader?.setOnImageAvailableListener(null, null)
-            imageReader?.close()
-        } catch (_: Throwable) {
+        synchronized(captureLock) {
+            try {
+                virtualDisplay?.release()
+            } catch (_: Throwable) {
+            }
+            virtualDisplay = null
+
+            try {
+                imageReader?.setOnImageAvailableListener(null, null)
+                imageReader?.close()
+            } catch (_: Throwable) {
+            }
+            imageReader = null
+
+            try {
+                mediaProjection?.unregisterCallback(projectionCallback)
+                mediaProjection?.stop()
+            } catch (_: Throwable) {
+            }
+            mediaProjection = null
+
+            analyzer?.close()
+            analyzer = null
+
+            reusableBitmap?.recycle()
+            reusableBitmap = null
         }
-        imageReader = null
-
-        try {
-            mediaProjection?.unregisterCallback(projectionCallback)
-            mediaProjection?.stop()
-        } catch (_: Throwable) {
-        }
-        mediaProjection = null
-
-        analyzer?.close()
-        analyzer = null
-
-        reusableBitmap?.recycle()
-        reusableBitmap = null
 
         captureThread?.quitSafely()
         captureThread = null

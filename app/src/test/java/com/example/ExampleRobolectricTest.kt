@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.5-aim-assist • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.6-new • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -777,6 +777,213 @@ class ExampleRobolectricTest {
         assertEquals("Closest object inside FOV must be ranked first", 144f, selected.first().x, 1.0f)
         assertTrue(selected[0].distToCrosshair < selected[1].distToCrosshair)
     }
+
+    @Test
+    fun `max target distance filter excludes distant objects based on bounding height and depth`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { _, _ -> }
+
+        // Close object (large bounding box height = 40px) -> distance ~10m
+        val closeObj = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(140, 70, 160, 110),
+            1,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.90f, 0))
+        )
+        // Far object (tiny bounding box height = 8px) -> distance > 80m
+        val farObj = com.google.mlkit.vision.objects.DetectedObject(
+            android.graphics.Rect(155, 86, 165, 94),
+            2,
+            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.90f, 0))
+        )
+
+        val selectedStrict = analyzer.selectClosestObjectsInFov(
+            objects = listOf(closeObj, farObj),
+            cropLeft = 0,
+            cropTop = 0,
+            cropW = 320,
+            cropH = 180,
+            mapScaleX = 1.0f,
+            mapScaleY = 1.0f,
+            centerX = 160f,
+            centerY = 90f,
+            fovRadiusScaled = 80f,
+            sourceWidth = 320,
+            sourceHeight = 180,
+            teamFilterEnabled = false,
+            maxTargetDistanceMeters = 30 // Exclude farObj
+        )
+
+        assertEquals("Far object exceeding 30m distance threshold must be excluded", 1, selectedStrict.size)
+        assertEquals(150f, selectedStrict.first().x, 1.0f)
+    }
+
+    @Test
+    fun `screen calibration settings round trip scale and offset correctly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(ControlLayoutManager.isScreenCalibrated(context))
+        assertEquals(1.0f, ControlLayoutManager.getCalibrationScaleX(context), 0.01f)
+        assertEquals(0.0f, ControlLayoutManager.getCalibrationOffsetX(context), 0.01f)
+
+        ControlLayoutManager.saveScreenCalibration(
+            context,
+            scaleX = 1.25f,
+            scaleY = 1.15f,
+            offX = 14f,
+            offY = -8f
+        )
+        assertTrue(ControlLayoutManager.isScreenCalibrated(context))
+        assertEquals(1.25f, ControlLayoutManager.getCalibrationScaleX(context), 0.01f)
+        assertEquals(1.15f, ControlLayoutManager.getCalibrationScaleY(context), 0.01f)
+        assertEquals(14f, ControlLayoutManager.getCalibrationOffsetX(context), 0.01f)
+        assertEquals(-8f, ControlLayoutManager.getCalibrationOffsetY(context), 0.01f)
+
+        ControlLayoutManager.resetScreenCalibration(context)
+        assertFalse(ControlLayoutManager.isScreenCalibrated(context))
+        assertEquals(1.0f, ControlLayoutManager.getCalibrationScaleX(context), 0.01f)
+    }
+
+    @Test
+    fun `shizuku input service smoothing factor tunes exponential velocity filter`() {
+        val service = com.example.input.ShizukuInputService()
+        // Fast snap: factor 1.0
+        service.setSmoothingFactor(1.0f)
+        val snapStep = service.computeNanoTimeVelocityStep(10f, 0f, 1_000_000_000L)
+        assertEquals(10f, snapStep[0], 0.01f)
+
+        // Steady anti-jitter: factor 10.0
+        service.setSmoothingFactor(10.0f)
+        val smoothStep = service.computeNanoTimeVelocityStep(10f, 0f, 1_000_000_000L)
+        assertEquals(10f, smoothStep[0], 0.01f)
+    }
+
+    @Test
+    fun `screen assist service computeTargetCaptureSize switches cleanly between portrait and landscape`() {
+        val portrait = com.example.vision.ScreenAssistService.computeTargetCaptureSize(1080, 2400)
+        assertEquals(432, portrait.first)
+        assertEquals(960, portrait.second)
+
+        val landscape = com.example.vision.ScreenAssistService.computeTargetCaptureSize(2400, 1080)
+        assertEquals(960, landscape.first)
+        assertEquals(432, landscape.second)
+        assertTrue(landscape.first > landscape.second)
+    }
+
+    @Test
+    fun `uinput bridge maps mouse side buttons mb4 mb5 and virtual gamepad buttons accurately`() {
+        assertEquals(0x113, com.example.input.UinputBridge.toLinuxMouseButton(MotionEvent.BUTTON_FORWARD))
+        assertEquals(0x114, com.example.input.UinputBridge.toLinuxMouseButton(MotionEvent.BUTTON_BACK))
+
+        assertEquals(0x130, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_A))
+        assertEquals(0x131, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_B))
+        assertEquals(0x133, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_X))
+        assertEquals(0x134, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_Y))
+        assertEquals(0x136, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_LB))
+        assertEquals(0x137, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_RB))
+        assertEquals(0x13d, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_L3))
+        assertEquals(0x13e, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_R3))
+        assertEquals(0x13a, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_SELECT))
+        assertEquals(0x13c, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_HOME))
+        assertEquals(0x13b, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_MENU))
+        assertEquals(0x14a, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_TOUCHPAD))
+        assertEquals(167, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_SHARE))
+        assertEquals(248, com.example.input.UinputBridge.toLinuxGamepadButton(LwjglGlfwKeycode.GAMEPAD_MIC_MUTE))
+
+        assertTrue(LwjglGlfwKeycode.isGamepadCode(LwjglGlfwKeycode.GAMEPAD_A))
+        assertTrue(LwjglGlfwKeycode.isGamepadCode(LwjglGlfwKeycode.GAMEPAD_MIC_MUTE))
+        assertTrue(LwjglGlfwKeycode.isWidgetSpawnCode(LwjglGlfwKeycode.SPECIALBTN_RPAD))
+        assertTrue(LwjglGlfwKeycode.isWidgetSpawnCode(LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK))
+        assertTrue(LwjglGlfwKeycode.isWidgetSpawnCode(LwjglGlfwKeycode.SPECIALBTN_VIRTUAL_MOUSE_PAD))
+    }
+
+    @Test
+    fun `rpad geometry config persists in json preset and maps delta to 16 bit right stick`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setRPadEnabled(context, true)
+        ControlLayoutManager.setRPadSensitivity(context, 1.5f)
+        ControlLayoutManager.setRPadGeometry(context, 0.55f, 0.42f, 260f, 210f)
+
+        val preset = ControlLayoutManager.createDefaultFpsPreset()
+        ControlLayoutManager.syncRPadToControls(context, preset)
+        val roundTripped = CustomControls.fromJson(preset.toJson())
+
+        assertTrue(roundTripped.rPad != null && roundTripped.rPad.enabled)
+        assertEquals(1.5f, roundTripped.rPad.sensitivity, 0.01f)
+        assertEquals(0.55f, roundTripped.rPad.xPct, 0.01f)
+        assertEquals(260f, roundTripped.rPad.wDp, 0.01f)
+        assertEquals(210f, roundTripped.rPad.hDp, 0.01f)
+
+        val mapped = com.example.overlay.RPadView.mapDeltaToRightStick16(5f, -4f, 1.5f)
+        assertEquals(13500, mapped.first)
+        assertEquals(-10800, mapped.second)
+        val clamped = com.example.overlay.RPadView.mapDeltaToRightStick16(500f, -500f, 3.0f)
+        assertEquals(32767, clamped.first)
+        assertEquals(-32768, clamped.second)
+    }
+
+    @Test
+    fun `visual bind picker 3 tabs and gaming mouse diagram zones work accurately`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val picker = com.example.customcontrols.VisualBindPickerDialog(context, false) { _, _ -> }
+        assertEquals(0, picker.currentTabIndex)
+        picker.selectTab(1)
+        assertEquals(1, picker.currentTabIndex)
+        picker.selectTab(2)
+        assertEquals(2, picker.currentTabIndex)
+
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_MOUSEFWD,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.18f, 0.40f)
+        )
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_MOUSEBACK,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.18f, 0.58f)
+        )
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_SCROLLUP,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.50f, 0.14f)
+        )
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_MOUSEMID,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.50f, 0.28f)
+        )
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_SCROLLDOWN,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.50f, 0.42f)
+        )
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.35f, 0.28f)
+        )
+        assertEquals(
+            LwjglGlfwKeycode.SPECIALBTN_MOUSESEC,
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.hitTestNormalizedZone(0.66f, 0.28f)
+        )
+    }
+
+    @Test
+    fun `control layout spawns integrated dpad and gamepad analog sticks cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val layout = ControlLayout(context)
+        layout.layout(0, 0, 1920, 1080)
+        layout.loadLayout(ControlLayoutManager.createBlankCanvasPreset())
+
+        assertTrue(layout.spawnSpecialWidget(LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED))
+        assertTrue(layout.spawnSpecialWidget(LwjglGlfwKeycode.GAMEPAD_LSTICK))
+        assertTrue(layout.spawnSpecialWidget(LwjglGlfwKeycode.GAMEPAD_RSTICK))
+
+        assertEquals(1, layout.layout.mControlDataList.size)
+        assertTrue(layout.layout.mControlDataList.first().isIntegratedDpad)
+        assertEquals(2, layout.layout.mJoystickDataList.size)
+        assertEquals(
+            com.example.customcontrols.ControlJoystickData.MODE_GAMEPAD_LEFT_STICK,
+            layout.layout.mJoystickDataList[0].stickMode
+        )
+        assertEquals(
+            com.example.customcontrols.ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK,
+            layout.layout.mJoystickDataList[1].stickMode
+        )
+    }
 }
+
 
 

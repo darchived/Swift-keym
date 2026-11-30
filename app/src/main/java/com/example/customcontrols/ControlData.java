@@ -69,6 +69,7 @@ public class ControlData {
     public boolean isFreeLookButton = false;
     public int quickTurnDegrees = 0; // 0 = off, 90, 180
     public String macroId = "";
+    public boolean isIntegratedDpad = false;
 
     public ControlData() {
     }
@@ -121,6 +122,7 @@ public class ControlData {
         this.isFreeLookButton = other.isFreeLookButton;
         this.quickTurnDegrees = other.quickTurnDegrees;
         this.macroId = other.macroId != null ? other.macroId : "";
+        this.isIntegratedDpad = other.isIntegratedDpad;
     }
 
     public void ensureValid() {

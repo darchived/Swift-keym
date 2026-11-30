@@ -136,17 +136,22 @@ class OverlayService : Service() {
     private var aimZoneView: AimSwipeZoneView? = null
     private var aimZoneParams: WindowManager.LayoutParams? = null
     private var isAimEnabled = false
+    private var isGamepadAimEnabled = false
 
-    // Virtual Mouse Pad widget (user-controlled touch trackpad)
+    // Virtual Mouse Pad & Resizable R-Pad Swipe Surface
     private var virtualMousePadView: VirtualMousePadView? = null
     private var virtualMousePadParams: WindowManager.LayoutParams? = null
     private var isVirtualMousePadEnabled = false
     private var virtualMouseToggleBtn: ImageButton? = null
 
-    // Top-layer floating bar (Gyro Toggle, Virtual Trackpad, Undo, Cogwheel, Keyboard, Redo)
+    private var rPadView: RPadView? = null
+    private var rPadParams: WindowManager.LayoutParams? = null
+
+    // Top-layer floating bar (Gyro, Gamepad Aim, Trackpad, Undo, Cogwheel, Keyboard, Redo)
     private var topBarRoot: LinearLayout? = null
     private var topBarParams: WindowManager.LayoutParams? = null
     private var gyroToggleBtn: ImageButton? = null
+    private var gamepadAimToggleBtn: ImageButton? = null
     private var undoPillBtn: ImageButton? = null
     private var cogToggleBtn: ImageButton? = null
     private var keyboardToggleBtn: ImageButton? = null
@@ -164,6 +169,7 @@ class OverlayService : Service() {
     private var settingsDrawer: FloatingSettingsDrawerView? = null
     private var keyboardDrawer: FloatingKeyboardDrawerView? = null
     private var radialWheelView: RadialWheelOverlayView? = null
+    private var calibrationWizard: ScreenCalibrationWizardView? = null
 
     // Live Input HUD Pill (Shizuku state, weapon slot G1/G2, aim/gyro mode, panic Release All)
     private var liveHudPillRoot: LinearLayout? = null
@@ -370,6 +376,26 @@ class OverlayService : Service() {
         override fun onReleaseRadialWheel() {
             radialWheelView?.releaseAndDismiss()
         }
+
+        override fun onSpecialWidgetRequested(specialCode: Int) {
+            when (specialCode) {
+                LwjglGlfwKeycode.SPECIALBTN_VIRTUAL_MOUSE_PAD -> {
+                    ControlLayoutManager.setVirtualMousePadEnabled(this@OverlayService, true)
+                    syncVirtualMousePadFromPrefs()
+                    Toast.makeText(this@OverlayService, "Virtual Mouse Pad ON", Toast.LENGTH_SHORT).show()
+                }
+                LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK -> {
+                    setGamepadAimEnabled(true)
+                    Toast.makeText(this@OverlayService, "Gamepad Aim Look ON", Toast.LENGTH_SHORT).show()
+                }
+                LwjglGlfwKeycode.SPECIALBTN_RPAD -> {
+                    ControlLayoutManager.setRPadEnabled(this@OverlayService, true)
+                    controlLayout?.isModifiable = true
+                    syncRPadFromPrefs()
+                    Toast.makeText(this@OverlayService, "R-Pad Added (Drag / Resize in Edit Mode)", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -409,7 +435,10 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RELOAD_LAYOUT -> {
-                controlLayout?.loadLayout(ControlLayoutManager.loadActiveLayout(this))
+                val reloaded = ControlLayoutManager.loadActiveLayout(this)
+                ControlLayoutManager.applyRPadFromControls(this, reloaded)
+                controlLayout?.loadLayout(reloaded)
+                syncRPadFromPrefs()
                 return START_STICKY
             }
             ACTION_UPDATE_SENSITIVITY -> {
@@ -427,6 +456,7 @@ class OverlayService : Service() {
             ACTION_UPDATE_GYRO -> {
                 syncGyroSettingsFromPrefs()
                 syncVirtualMousePadFromPrefs()
+                syncRPadFromPrefs()
                 return START_STICKY
             }
             ACTION_UPDATE_CROSSHAIR -> {
@@ -454,7 +484,10 @@ class OverlayService : Service() {
 
         intent?.getStringExtra(EXTRA_PRESET_FILE)?.takeIf { it.isNotBlank() }?.let { presetFile ->
             ControlLayoutManager.setActiveLayoutName(this, presetFile)
-            controlLayout?.loadLayout(ControlLayoutManager.loadActiveLayout(this))
+            val presetLayout = ControlLayoutManager.loadActiveLayout(this)
+            ControlLayoutManager.applyRPadFromControls(this, presetLayout)
+            controlLayout?.loadLayout(presetLayout)
+            syncRPadFromPrefs()
         }
         intent?.getStringExtra(EXTRA_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }?.let { pkg ->
             targetGamePackage = pkg
@@ -469,9 +502,10 @@ class OverlayService : Service() {
         startForegroundServiceNotification()
         if (controlLayout == null) {
             updateScreenDimensions()
-            // Layer 1 (Bottom): Toggleable Aim Swipe Zone (OFF by default)
+            // Layer 1 (Bottom): Toggleable Aim Swipe Zone, Virtual Mouse Pad & Resizable R-Pad
             setupAimSwipeZoneWindow()
             setupVirtualMousePadWindow()
+            setupRPadWindow()
             // Layer 2 (Middle): Individual Control Windows via ControlLayout WindowOverlayHost
             setupDetachedControlLayout()
             // Layer 3 (Visual-Only Non-Touchable): Center Crosshair, Touch Ripple & FOV Circle windows
@@ -485,6 +519,7 @@ class OverlayService : Service() {
             setupLiveHudPill()
             // Layer 5 (Hardware Sensor): CODM-style Gyroscope controller
             setupGyroscopeController()
+            syncRPadFromPrefs()
         }
         startOrStopGameWatcher()
         updateLiveHudPill()
@@ -497,6 +532,7 @@ class OverlayService : Service() {
         updateScreenDimensions()
         updateAimZoneWindowLayout()
         syncVirtualMousePadFromPrefs()
+        syncRPadFromPrefs()
         gyroController?.resetFilters()
         controlLayout?.relayoutAllControls()
     }
@@ -665,7 +701,105 @@ class OverlayService : Service() {
         ).show()
     }
 
+    private fun setupRPadWindow() {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val padW = (ControlLayoutManager.getRPadWDp(this) * density).toInt()
+            .coerceIn(ControlUtils.dpToPx(this, 100f).toInt(), screenWidthPx)
+        val padH = (ControlLayoutManager.getRPadHDp(this) * density).toInt()
+            .coerceIn(ControlUtils.dpToPx(this, 90f).toInt(), screenHeightPx)
+        val params = WindowManager.LayoutParams(
+            padW,
+            padH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (ControlLayoutManager.getRPadXPct(this@OverlayService) * screenWidthPx)
+                .toInt().coerceIn(0, (screenWidthPx - padW).coerceAtLeast(0))
+            y = (ControlLayoutManager.getRPadYPct(this@OverlayService) * screenHeightPx)
+                .toInt().coerceIn(0, (screenHeightPx - padH).coerceAtLeast(0))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        val pad = RPadView(this, windowManager, params).apply {
+            isEditMode = controlLayout?.isModifiable == true
+            onRightStickDelta = { rx, ry ->
+                InputBridge.sendGamepadStick(true, rx, ry)
+            }
+            onGeometryChanged = {
+                syncRPadIntoActiveLayout()
+            }
+        }
+        pad.visibility = View.GONE
+        rPadView = pad
+        rPadParams = params
+        addOverlayViewSafely(pad, params)
+    }
+
+    private fun syncRPadIntoActiveLayout() {
+        val hud = controlLayout ?: return
+        val layout = hud.layout ?: return
+        ControlLayoutManager.syncRPadToControls(this, layout)
+        ControlLayoutManager.saveActiveLayout(this, layout)
+    }
+
+    private fun syncRPadFromPrefs() {
+        val enabled = ControlLayoutManager.isRPadEnabled(this)
+        val pad = rPadView ?: return
+        val params = rPadParams ?: return
+        val editMode = controlLayout?.isModifiable == true
+        pad.isEditMode = editMode
+        val actuallyVisible = enabled && !isHudHidden
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val padW = (ControlLayoutManager.getRPadWDp(this) * density).toInt()
+            .coerceIn(ControlUtils.dpToPx(this, 100f).toInt(), screenWidthPx)
+        val padH = (ControlLayoutManager.getRPadHDp(this) * density).toInt()
+            .coerceIn(ControlUtils.dpToPx(this, 90f).toInt(), screenHeightPx)
+        if (actuallyVisible) {
+            val maxX = (screenWidthPx - padW).coerceAtLeast(0)
+            val maxY = (screenHeightPx - padH).coerceAtLeast(0)
+            params.x = (ControlLayoutManager.getRPadXPct(this) * screenWidthPx).toInt().coerceIn(0, maxX)
+            params.y = (ControlLayoutManager.getRPadYPct(this) * screenHeightPx).toInt().coerceIn(0, maxY)
+            params.width = padW
+            params.height = padH
+            params.flags = BASE_WINDOW_FLAGS
+            pad.visibility = View.VISIBLE
+            pad.invalidate()
+        } else {
+            pad.resetRightStickImmediate()
+            params.width = 0
+            params.height = 0
+            params.flags = BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            pad.visibility = View.GONE
+        }
+        if (pad.isAttachedToWindow) {
+            try {
+                windowManager.updateViewLayout(pad, params)
+            } catch (_: Throwable) {
+            }
+        }
+        updateLiveHudPill()
+    }
+
+    private fun toggleRPad() {
+        if (isHudHidden) return
+        val next = !ControlLayoutManager.isRPadEnabled(this)
+        ControlLayoutManager.setRPadEnabled(this, next)
+        syncRPadIntoActiveLayout()
+        syncRPadFromPrefs()
+        Toast.makeText(
+            this,
+            if (next) "R-Pad Swipe Surface ON" else "R-Pad Swipe Surface OFF",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     private fun setupDetachedControlLayout() {
+        val initialLayout = ControlLayoutManager.loadActiveLayout(this@OverlayService)
+        ControlLayoutManager.applyRPadFromControls(this@OverlayService, initialLayout)
         val layout = ControlLayout(this).apply {
             setOverlayWindowMode(true)
             setWindowOverlayHost(windowOverlayHost)
@@ -678,10 +812,11 @@ class OverlayService : Service() {
                 updateOverlayHistoryButtons(canUndo, canRedo)
             }
             setOnLayoutModifiedListener { modifiedControls ->
-                // Auto-persist live overlay edits immediately so changes survive game switches
+                // Auto-persist live overlay edits + R-Pad config immediately
+                ControlLayoutManager.syncRPadToControls(this@OverlayService, modifiedControls)
                 ControlLayoutManager.saveActiveLayout(this@OverlayService, modifiedControls)
             }
-            loadLayout(ControlLayoutManager.loadActiveLayout(this@OverlayService))
+            loadLayout(initialLayout)
             globalOpacity = ControlLayoutManager.getGlobalOpacity(this@OverlayService)
         }
         controlLayout = layout
@@ -693,6 +828,9 @@ class OverlayService : Service() {
                 LwjglGlfwKeycode.SPECIALBTN_MENU -> topBarRoot?.post { toggleEditMode() }
                 LwjglGlfwKeycode.SPECIALBTN_TOGGLEGYRO -> topBarRoot?.post { toggleGyroFromOverlay() }
                 LwjglGlfwKeycode.SPECIALBTN_KEYBOARD -> topBarRoot?.post { toggleFloatingKeyboard() }
+                LwjglGlfwKeycode.SPECIALBTN_VIRTUAL_MOUSE_PAD -> topBarRoot?.post { toggleVirtualMousePad() }
+                LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK -> topBarRoot?.post { toggleGamepadAimMode() }
+                LwjglGlfwKeycode.SPECIALBTN_RPAD -> topBarRoot?.post { toggleRPad() }
             }
         }
 
@@ -995,6 +1133,18 @@ class OverlayService : Service() {
         keyboardToggleBtn = keyboardBtn
         styleChipToggleButton(keyboardBtn, keyboardDrawer?.isShowing == true)
 
+        val gpAimBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_gamepad)
+            contentDescription = "Toggle Gamepad Aim Look"
+            val p = ControlUtils.dpToPx(this@OverlayService, 6f).toInt()
+            setPadding(p, p, p, p)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setOnClickListener { toggleGamepadAimMode() }
+            setOnTouchListener(dragListener)
+        }
+        gamepadAimToggleBtn = gpAimBtn
+        styleChipToggleButton(gpAimBtn, isGamepadAimEnabled)
+
         val chipLp = LinearLayout.LayoutParams(btnSz, btnSz).apply {
             marginEnd = ControlUtils.dpToPx(this@OverlayService, 4f).toInt()
         }
@@ -1011,6 +1161,7 @@ class OverlayService : Service() {
         styleChipToggleButton(vMouseBtn, ControlLayoutManager.isVirtualMousePadEnabled(this))
 
         bar.addView(gyroBtn, chipLp)
+        bar.addView(gpAimBtn, chipLp)
         bar.addView(vMouseBtn, chipLp)
         bar.addView(undoBtn, LinearLayout.LayoutParams(btnSz, btnSz))
         bar.addView(cogBtn, LinearLayout.LayoutParams(btnSz, btnSz))
@@ -1175,17 +1326,19 @@ class OverlayService : Service() {
         val zoom = ControlLayoutManager.getZoomLabel(ControlLayoutManager.getAimZoomLevel(this))
         val mode = when {
             isFreeLookActive -> "FREE"
+            isGamepadAimEnabled -> "GP-AIM"
             isAimEnabled -> "AIM"
             else -> "PASS"
         }
         val gyroTag = if (ControlLayoutManager.isGyroEnabled(this)) " • GYRO" else ""
+        val rPadTag = if (ControlLayoutManager.isRPadEnabled(this)) " • R-PAD" else ""
         val aiStr = ControlLayoutManager.getAiAimStrength(this)
         val aiTag = if (AiVisionTerminalBus.isScreenVisionActive.value && ControlLayoutManager.isAiAimEnabled(this)) {
             String.format(java.util.Locale.US, " • AI:%.1f", aiStr)
         } else {
             ""
         }
-        tv.text = "$shizukuDot $slot • $mode($zoom)$gyroTag$aiTag"
+        tv.text = "$shizukuDot $slot • $mode($zoom)$gyroTag$rPadTag$aiTag"
     }
 
     private fun releaseAllKeysPanic() {
@@ -1193,6 +1346,7 @@ class OverlayService : Service() {
         MacroEngine.cancelAll()
         controlLayout?.releaseAllActiveTouches()
         aimZoneView?.resetPointer()
+        rPadView?.resetRightStickImmediate()
         radialWheelView?.dismissImmediate()
         isFreeLookActive = false
         updateLiveHudPill()
@@ -1343,16 +1497,46 @@ class OverlayService : Service() {
 
     private fun setAimEnabled(enabled: Boolean) {
         isAimEnabled = enabled && !isHudHidden
+        if (isAimEnabled && isGamepadAimEnabled) {
+            isGamepadAimEnabled = false
+            gamepadAimToggleBtn?.let { styleChipToggleButton(it, false) }
+            InputBridge.sendGamepadStick(true, 0, 0)
+        }
         quickAimButton?.let { styleChipToggleButton(it, isAimEnabled) }
         updateAimZoneWindowLayout()
         aimZoneView?.postPointerCapture(isAimEnabled)
         updateLiveHudPill()
     }
 
+    private fun toggleGamepadAimMode() {
+        if (isHudHidden) return
+        setGamepadAimEnabled(!isGamepadAimEnabled)
+        Toast.makeText(
+            this,
+            if (isGamepadAimEnabled) "Gamepad Aim Look ON (Right Stick Swipe)" else "Gamepad Aim Look OFF",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun setGamepadAimEnabled(enabled: Boolean) {
+        isGamepadAimEnabled = enabled && !isHudHidden
+        if (isGamepadAimEnabled && isAimEnabled) {
+            isAimEnabled = false
+            quickAimButton?.let { styleChipToggleButton(it, false) }
+            aimZoneView?.postPointerCapture(false)
+        }
+        if (!isGamepadAimEnabled) {
+            InputBridge.sendGamepadStick(true, 0, 0)
+        }
+        gamepadAimToggleBtn?.let { styleChipToggleButton(it, isGamepadAimEnabled) }
+        updateAimZoneWindowLayout()
+        updateLiveHudPill()
+    }
+
     private fun updateAimZoneWindowLayout() {
         val zone = aimZoneView ?: return
         val params = aimZoneParams ?: return
-        val active = isAimEnabled && !isHudHidden
+        val active = (isAimEnabled || isGamepadAimEnabled) && !isHudHidden
         if (active) {
             // Cover the right 65% of the screen in Play Mode below individual buttons
             params.x = (screenWidthPx * 0.35f).toInt()
@@ -1472,12 +1656,45 @@ class OverlayService : Service() {
                     override fun onDrawerVisibilityChanged(visible: Boolean) {
                         cogToggleBtn?.setColorFilter(if (visible) 0xFFE0E0E0.toInt() else 0xFFFFFFFF.toInt())
                     }
+
+                    override fun onOpenCalibrationWizard() {
+                        openScreenCalibrationWizard()
+                    }
+
+                    override fun isGamepadAimEnabled(): Boolean = isGamepadAimEnabled
+
+                    override fun onSetGamepadAimEnabled(enabled: Boolean) {
+                        setGamepadAimEnabled(enabled)
+                    }
+
+                    override fun onRPadSettingsChanged() {
+                        syncRPadIntoActiveLayout()
+                        syncRPadFromPrefs()
+                    }
                 }
             ).also { settingsDrawer = it }
 
             drawer.toggle()
         } catch (t: Throwable) {
             Toast.makeText(this, "Menu error: ${t.message ?: "failed"}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openScreenCalibrationWizard() {
+        if (calibrationWizard?.isShowing == true) return
+        try {
+            settingsDrawer?.dismiss()
+            val wizard = ScreenCalibrationWizardView(this, windowManager) { saved ->
+                calibrationWizard = null
+                if (saved) {
+                    syncFovCircleFromPrefs()
+                }
+            }
+            calibrationWizard = wizard
+            wizard.show()
+        } catch (t: Throwable) {
+            calibrationWizard = null
+            Toast.makeText(this, "Calibration error: ${t.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1488,7 +1705,11 @@ class OverlayService : Service() {
         if (hud.isModifiable && isAimEnabled) {
             setAimEnabled(false)
         }
+        if (hud.isModifiable && isGamepadAimEnabled) {
+            setGamepadAimEnabled(false)
+        }
         syncVirtualMousePadFromPrefs()
+        syncRPadFromPrefs()
         aimZoneView?.invalidate()
         gyroController?.paused = isHudHidden || hud.isModifiable
         updateOverlayHistoryButtons(hud.canUndo(), hud.canRedo())
@@ -1517,6 +1738,7 @@ class OverlayService : Service() {
             radialWheelView?.dismissImmediate()
             hud.isModifiable = false
             setAimEnabled(false)
+            setGamepadAimEnabled(false)
             hud.releaseAllActiveTouches()
             touchRippleView?.clearRipples()
             InputBridge.resetAll()
@@ -1536,6 +1758,7 @@ class OverlayService : Service() {
             setChromeWindowVisible(quickAimButton, quickAimParams, false)
             setChromeWindowVisible(liveHudPillRoot, liveHudPillParams, false)
             setChromeWindowVisible(virtualMousePadView, virtualMousePadParams, false)
+            setChromeWindowVisible(rPadView, rPadParams, false)
             setChromeWindowVisible(fovCircleView, fovCircleParams, false)
             eyeButton?.setImageResource(R.drawable.ic_eye_off)
         } else {
@@ -1548,6 +1771,7 @@ class OverlayService : Service() {
             setChromeWindowVisible(topBarRoot, topBarParams, true)
             setChromeWindowVisible(quickAimButton, quickAimParams, true)
             syncVirtualMousePadFromPrefs()
+            syncRPadFromPrefs()
             syncFovCircleFromPrefs()
             updateLiveHudPill()
             eyeButton?.setImageResource(R.drawable.ic_eye_open)
@@ -1571,6 +1795,7 @@ class OverlayService : Service() {
 
     private fun removeAllOverlayViewsSafely() {
         isAimEnabled = false
+        isGamepadAimEnabled = false
         isHudHidden = false
         isFreeLookActive = false
 
@@ -1597,12 +1822,19 @@ class OverlayService : Service() {
         }
         radialWheelView = null
 
+        try {
+            calibrationWizard?.dismiss(false)
+        } catch (_: Throwable) {
+        }
+        calibrationWizard = null
+
         val allViews = LinkedHashSet<View>()
         allViews.addAll(controlWindows.keys)
         allViews.addAll(activeOverlayViews)
         listOfNotNull(
             aimZoneView,
             virtualMousePadView,
+            rPadView,
             crosshairView,
             fovCircleView,
             touchRippleView,
@@ -1632,12 +1864,15 @@ class OverlayService : Service() {
 
         aimZoneView = null
         virtualMousePadView = null
+        rPadView = null
+        rPadParams = null
         crosshairView = null
         fovCircleView = null
         topBarRoot = null
         cogToggleBtn = null
         keyboardToggleBtn = null
         gyroToggleBtn = null
+        gamepadAimToggleBtn = null
         virtualMouseToggleBtn = null
         undoPillBtn = null
         redoPillBtn = null
@@ -1752,18 +1987,29 @@ class OverlayService : Service() {
         private var adsRampFrom = 1.0f
 
         @Volatile private var isFlushLoopRunning = false
+        @Volatile private var isGamepadRightStickActive = false
         private val flushThread = HandlerThread(
             "SwiftKeyM-AimFlush",
             Process.THREAD_PRIORITY_URGENT_DISPLAY
         ).apply { start() }
         private val flushHandler = Handler(flushThread.looper)
 
+        private val gamepadResetRunnable = Runnable {
+            if (isGamepadRightStickActive) {
+                isGamepadRightStickActive = false
+                InputBridge.sendGamepadStick(true, 0, 0)
+            }
+        }
+
         private val flushRunnable = object : Runnable {
             override fun run() {
                 if (!isFlushLoopRunning) return
                 var sendX = 0
                 var sendY = 0
+                var floatX = 0f
+                var floatY = 0f
                 var keepRunning = false
+                val routeToGamepad = isGamepadAimEnabled
                 synchronized(aimLock) {
                     if (quickTurnRemainingTicks > 0) {
                         pendingDx += quickTurnPerTickDx
@@ -1785,22 +2031,41 @@ class OverlayService : Service() {
                         }
                     }
 
-                    val intX = pendingDx.toInt()
-                    val intY = pendingDy.toInt()
-                    if (intX != 0 || intY != 0) {
-                        sendX = intX
-                        sendY = intY
-                        pendingDx -= intX.toFloat()
-                        pendingDy -= intY.toFloat()
-                    }
-                    if (activePointerId != MotionEvent.INVALID_POINTER_ID || abs(pendingDx) >= 1f || abs(pendingDy) >= 1f) {
-                        keepRunning = true
+                    if (routeToGamepad) {
+                        floatX = pendingDx
+                        floatY = pendingDy
+                        pendingDx = 0f
+                        pendingDy = 0f
+                        if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                            keepRunning = true
+                        }
+                    } else {
+                        val intX = pendingDx.toInt()
+                        val intY = pendingDy.toInt()
+                        if (intX != 0 || intY != 0) {
+                            sendX = intX
+                            sendY = intY
+                            pendingDx -= intX.toFloat()
+                            pendingDy -= intY.toFloat()
+                        }
+                        if (activePointerId != MotionEvent.INVALID_POINTER_ID || abs(pendingDx) >= 1f || abs(pendingDy) >= 1f) {
+                            keepRunning = true
+                        }
                     }
                     if (!keepRunning) {
                         isFlushLoopRunning = false
                     }
                 }
-                if (sendX != 0 || sendY != 0) {
+                if (routeToGamepad) {
+                    if (abs(floatX) > 0.05f || abs(floatY) > 0.05f) {
+                        val rPadSens = ControlLayoutManager.getRPadSensitivity(context)
+                        val mapped = RPadView.mapDeltaToRightStick16(floatX, floatY, rPadSens)
+                        isGamepadRightStickActive = true
+                        InputBridge.sendGamepadStick(true, mapped.first, mapped.second)
+                        flushHandler.removeCallbacks(gamepadResetRunnable)
+                        flushHandler.postDelayed(gamepadResetRunnable, 16L)
+                    }
+                } else if (sendX != 0 || sendY != 0) {
                     if (!InputBridge.isPointerCaptureActive) {
                         InputBridge.injectPointerCapture(true)
                     }
@@ -1867,6 +2132,11 @@ class OverlayService : Service() {
                 thumbDownDragAccumulator = 0f
             }
             flushHandler.removeCallbacks(flushRunnable)
+            flushHandler.removeCallbacks(gamepadResetRunnable)
+            if (isGamepadRightStickActive) {
+                isGamepadRightStickActive = false
+                InputBridge.sendGamepadStick(true, 0, 0)
+            }
             gyroController?.isTouchSwiping = false
         }
 
@@ -1968,7 +2238,7 @@ class OverlayService : Service() {
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (!isAimEnabled || isHudHidden) return false
+            if ((!isAimEnabled && !isGamepadAimEnabled) || isHudHidden) return false
 
             val sensX = ControlLayoutManager.getAimSensX(context)
             val sensY = ControlLayoutManager.getAimSensY(context)
@@ -2183,6 +2453,10 @@ class OverlayService : Service() {
                     inertiaVelY = 0f
                     isInertiaGliding = false
                     thumbDownDragAccumulator = 0f
+                }
+                if (isGamepadRightStickActive) {
+                    isGamepadRightStickActive = false
+                    InputBridge.sendGamepadStick(true, 0, 0)
                 }
                 startFlushLoop()
             }

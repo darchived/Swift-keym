@@ -1,30 +1,28 @@
-package com.example.input;
+package com.example.input
 
-import android.content.ComponentName;
-import android.content.Context;
-import android.content.ServiceConnection;
-import android.content.pm.PackageManager;
-import android.os.Handler;
-import android.os.IBinder;
-import android.os.Looper;
-import android.util.Log;
-import android.view.KeyEvent;
-import android.view.MotionEvent;
-import android.widget.Toast;
-
-import com.example.BuildConfig;
-
-import kotlinx.coroutines.flow.MutableStateFlow;
-import kotlinx.coroutines.flow.StateFlow;
-import kotlinx.coroutines.flow.asStateFlow;
-import rikka.shizuku.Shizuku;
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.widget.Toast
+import com.example.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import rikka.shizuku.Shizuku
 
 /**
  * Singleton bridge connecting Swift KeyM custom controls to the privileged
  * ShizukuInputService UserService, hardened against DeadObjectException and
  * IllegalStateException on Shizuku disconnects.
  */
-public object InputBridge {
+object InputBridge {
     private const val TAG = "InputBridge"
 
     private val _isShizukuAlive = MutableStateFlow(false)
@@ -138,7 +136,18 @@ public object InputBridge {
                         } catch (_: Throwable) {
                         }
                     }
-                    Log.i(TAG, "Connected to ShizukuInputService")
+                    val initFactor = appContext?.let { ctx ->
+                        try {
+                            com.example.customcontrols.ControlLayoutManager.getAiSmoothingFactor(ctx)
+                        } catch (_: Throwable) {
+                            5.0f
+                        }
+                    } ?: 5.0f
+                    try {
+                        svc.setSmoothingFactor(initFactor)
+                    } catch (_: Throwable) {
+                    }
+                    Log.i(TAG, "Connected to ShizukuInputService (smoothingFactor=$initFactor)")
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "onServiceConnected error", t)
@@ -277,6 +286,14 @@ public object InputBridge {
                 sendMouseButton(MotionEvent.BUTTON_TERTIARY, down)
                 return
             }
+            LwjglGlfwKeycode.SPECIALBTN_MOUSEFWD -> {
+                sendMouseButton(MotionEvent.BUTTON_FORWARD, down)
+                return
+            }
+            LwjglGlfwKeycode.SPECIALBTN_MOUSEBACK -> {
+                sendMouseButton(MotionEvent.BUTTON_BACK, down)
+                return
+            }
             LwjglGlfwKeycode.SPECIALBTN_SCROLLUP -> {
                 if (down) sendMouseScroll(1.0f, 0f)
                 return
@@ -288,10 +305,33 @@ public object InputBridge {
             LwjglGlfwKeycode.SPECIALBTN_TOGGLECTRL,
             LwjglGlfwKeycode.SPECIALBTN_KEYBOARD,
             LwjglGlfwKeycode.SPECIALBTN_MENU,
-            LwjglGlfwKeycode.SPECIALBTN_TOGGLEGYRO -> {
+            LwjglGlfwKeycode.SPECIALBTN_TOGGLEGYRO,
+            LwjglGlfwKeycode.SPECIALBTN_VIRTUAL_MOUSE_PAD,
+            LwjglGlfwKeycode.SPECIALBTN_GAMEPAD_AIM_LOOK,
+            LwjglGlfwKeycode.SPECIALBTN_RPAD -> {
                 specialActionListener?.invoke(glfwKeycode, down)
                 return
             }
+            LwjglGlfwKeycode.GAMEPAD_LT -> {
+                if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
+                sendGamepadAxis(UinputBridge.ABS_Z, if (down) 255 else 0)
+                return
+            }
+            LwjglGlfwKeycode.GAMEPAD_RT -> {
+                if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
+                sendGamepadAxis(UinputBridge.ABS_RZ, if (down) 255 else 0)
+                return
+            }
+        }
+
+        // Handle discrete Gamepad buttons (-20 .. -42)
+        if (LwjglGlfwKeycode.isGamepadCode(glfwKeycode)) {
+            if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
+            val linuxBtn = UinputBridge.toLinuxGamepadButton(glfwKeycode)
+            if (linuxBtn > 0) {
+                sendGamepadButton(linuxBtn, down)
+            }
+            return
         }
 
         if (down) {
@@ -366,6 +406,67 @@ public object InputBridge {
         val svc = inputService ?: return
         try {
             svc.injectMouseScroll(vScroll, hScroll)
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun sendGamepadButton(linuxBtnCode: Int, down: Boolean) {
+        if (linuxBtnCode <= 0) return
+        val svc = inputService ?: return
+        try {
+            svc.injectGamepadButton(linuxBtnCode, down)
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun sendGamepadAxis(axisCode: Int, value: Int) {
+        val svc = inputService ?: return
+        try {
+            svc.injectGamepadAxis(axisCode, value)
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun sendGamepadStick(isRightStick: Boolean, x16: Int, y16: Int) {
+        val clampedX = x16.coerceIn(-32768, 32767)
+        val clampedY = y16.coerceIn(-32768, 32767)
+        val svc = inputService ?: return
+        try {
+            if (isRightStick) {
+                svc.injectGamepadSticks(Int.MIN_VALUE, Int.MIN_VALUE, clampedX, clampedY)
+            } else {
+                svc.injectGamepadSticks(clampedX, clampedY, Int.MIN_VALUE, Int.MIN_VALUE)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun sendGamepadHat(hatX: Int, hatY: Int) {
+        val svc = inputService ?: return
+        try {
+            svc.injectGamepadHat(hatX.coerceIn(-1, 1), hatY.coerceIn(-1, 1))
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun resetGamepad() {
+        val svc = inputService ?: return
+        try {
+            svc.resetGamepad()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun setSmoothingFactor(factor: Float) {
+        val svc = inputService ?: return
+        try {
+            svc.setSmoothingFactor(factor)
         } catch (_: Throwable) {
         }
     }

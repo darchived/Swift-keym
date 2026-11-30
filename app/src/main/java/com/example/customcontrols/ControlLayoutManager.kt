@@ -69,6 +69,13 @@ object ControlLayoutManager {
     private const val KEY_AI_FOV_RADIUS_PX = "ai_fov_radius_px"
     private const val KEY_AI_FOV_CIRCLE_VISIBLE = "ai_fov_circle_visible"
     private const val KEY_AI_FOV_OPACITY = "ai_fov_opacity"
+    private const val KEY_AI_MAX_DISTANCE_M = "ai_max_target_distance_m"
+    private const val KEY_AI_SMOOTHING_FACTOR = "ai_aim_smoothing_factor"
+    private const val KEY_CALIBRATION_SCALE_X = "screen_calibration_scale_x"
+    private const val KEY_CALIBRATION_SCALE_Y = "screen_calibration_scale_y"
+    private const val KEY_CALIBRATION_OFFSET_X = "screen_calibration_offset_x"
+    private const val KEY_CALIBRATION_OFFSET_Y = "screen_calibration_offset_y"
+    private const val KEY_SCREEN_CALIBRATED = "screen_is_calibrated"
     private const val KEY_VIRTUAL_MOUSE_PAD_ENABLED = "virtual_mouse_pad_enabled"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_X = "virtual_mouse_pad_sens_x"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_Y = "virtual_mouse_pad_sens_y"
@@ -76,6 +83,13 @@ object ControlLayoutManager {
     private const val KEY_VIRTUAL_MOUSE_PAD_POS_X = "virtual_mouse_pad_pos_x"
     private const val KEY_VIRTUAL_MOUSE_PAD_POS_Y = "virtual_mouse_pad_pos_y"
     private const val KEY_VIRTUAL_MOUSE_PAD_TAP_CLICK = "virtual_mouse_pad_tap_click"
+    private const val KEY_GAMEPAD_AIM_ENABLED = "gamepad_aim_look_enabled"
+    private const val KEY_RPAD_ENABLED = "r_pad_enabled"
+    private const val KEY_RPAD_SENSITIVITY = "r_pad_sensitivity"
+    private const val KEY_RPAD_X_PCT = "r_pad_x_pct"
+    private const val KEY_RPAD_Y_PCT = "r_pad_y_pct"
+    private const val KEY_RPAD_W_DP = "r_pad_w_dp"
+    private const val KEY_RPAD_H_DP = "r_pad_h_dp"
     private const val DIR_CONTROLMAP = "controlmap"
     private const val DIR_ICONS = "control_icons"
 
@@ -660,6 +674,90 @@ object ControlLayoutManager {
             .apply()
     }
 
+    fun isGamepadAimEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GAMEPAD_AIM_ENABLED, false)
+
+    fun setGamepadAimEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_GAMEPAD_AIM_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isRPadEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_RPAD_ENABLED, false)
+
+    fun setRPadEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_RPAD_ENABLED, enabled)
+            .apply()
+    }
+
+    fun getRPadSensitivity(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_RPAD_SENSITIVITY, 1.0f)
+            .coerceIn(0.2f, 5.0f)
+
+    fun setRPadSensitivity(context: Context, sensitivity: Float) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_RPAD_SENSITIVITY, sensitivity.coerceIn(0.2f, 5.0f))
+            .apply()
+    }
+
+    fun getRPadXPct(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_RPAD_X_PCT, 0.62f)
+            .coerceIn(0f, 0.95f)
+
+    fun getRPadYPct(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_RPAD_Y_PCT, 0.25f)
+            .coerceIn(0f, 0.95f)
+
+    fun getRPadWDp(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_RPAD_W_DP, 220f)
+            .coerceIn(100f, 800f)
+
+    fun getRPadHDp(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_RPAD_H_DP, 180f)
+            .coerceIn(90f, 650f)
+
+    fun setRPadGeometry(context: Context, xPct: Float, yPct: Float, wDp: Float, hDp: Float) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_RPAD_X_PCT, xPct.coerceIn(0f, 0.95f))
+            .putFloat(KEY_RPAD_Y_PCT, yPct.coerceIn(0f, 0.95f))
+            .putFloat(KEY_RPAD_W_DP, wDp.coerceIn(100f, 800f))
+            .putFloat(KEY_RPAD_H_DP, hDp.coerceIn(90f, 650f))
+            .apply()
+    }
+
+    fun syncRPadToControls(context: Context, controls: CustomControls?) {
+        controls ?: return
+        val cfg = controls.rPad ?: CustomControls.RPadConfig().also { controls.rPad = it }
+        cfg.enabled = isRPadEnabled(context)
+        cfg.sensitivity = getRPadSensitivity(context)
+        cfg.xPct = getRPadXPct(context)
+        cfg.yPct = getRPadYPct(context)
+        cfg.wDp = getRPadWDp(context)
+        cfg.hDp = getRPadHDp(context)
+        cfg.ensureValid()
+    }
+
+    fun applyRPadFromControls(context: Context, controls: CustomControls?) {
+        val cfg = controls?.rPad ?: return
+        cfg.ensureValid()
+        setRPadEnabled(context, cfg.enabled)
+        setRPadSensitivity(context, cfg.sensitivity)
+        setRPadGeometry(context, cfg.xPct, cfg.yPct, cfg.wDp, cfg.hDp)
+    }
+
     fun getRealScreenWidth(context: Context): Int {
         return try {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -1019,6 +1117,90 @@ object ControlLayoutManager {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AI_TEAM_FILTER, enabled)
+            .apply()
+    }
+
+    /**
+     * Maximum target distance in meters (10m–150m) based on apparent MLKit/CV depth and bounding height.
+     * Enemies beyond this distance or occluded behind cover are skipped.
+     */
+    fun getAiMaxTargetDistance(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_AI_MAX_DISTANCE_M, 60)
+            .coerceIn(10, 150)
+
+    fun setAiMaxTargetDistance(context: Context, meters: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_AI_MAX_DISTANCE_M, meters.coerceIn(10, 150))
+            .apply()
+    }
+
+    /**
+     * Aim smoothing factor (interpolation speed) from 1.0 (Snap-to-Target) to 10.0 (Max Anti-Jitter).
+     * Controls exponential filter responsiveness in ShizukuInputService and AiAimVisionEngine.
+     */
+    fun getAiSmoothingFactor(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_AI_SMOOTHING_FACTOR, 5.0f)
+            .coerceIn(1.0f, 10.0f)
+
+    fun setAiSmoothingFactor(context: Context, factor: Float) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_AI_SMOOTHING_FACTOR, factor.coerceIn(1.0f, 10.0f))
+            .apply()
+    }
+
+    fun isScreenCalibrated(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SCREEN_CALIBRATED, false)
+
+    fun getCalibrationScaleX(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_CALIBRATION_SCALE_X, 1.0f)
+            .coerceIn(0.5f, 2.0f)
+
+    fun getCalibrationScaleY(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_CALIBRATION_SCALE_Y, 1.0f)
+            .coerceIn(0.5f, 2.0f)
+
+    fun getCalibrationOffsetX(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_CALIBRATION_OFFSET_X, 0.0f)
+            .coerceIn(-200f, 200f)
+
+    fun getCalibrationOffsetY(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_CALIBRATION_OFFSET_Y, 0.0f)
+            .coerceIn(-200f, 200f)
+
+    fun saveScreenCalibration(
+        context: Context,
+        scaleX: Float,
+        scaleY: Float,
+        offX: Float,
+        offY: Float
+    ) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_CALIBRATION_SCALE_X, scaleX.coerceIn(0.5f, 2.0f))
+            .putFloat(KEY_CALIBRATION_SCALE_Y, scaleY.coerceIn(0.5f, 2.0f))
+            .putFloat(KEY_CALIBRATION_OFFSET_X, offX.coerceIn(-200f, 200f))
+            .putFloat(KEY_CALIBRATION_OFFSET_Y, offY.coerceIn(-200f, 200f))
+            .putBoolean(KEY_SCREEN_CALIBRATED, true)
+            .apply()
+    }
+
+    fun resetScreenCalibration(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_CALIBRATION_SCALE_X, 1.0f)
+            .putFloat(KEY_CALIBRATION_SCALE_Y, 1.0f)
+            .putFloat(KEY_CALIBRATION_OFFSET_X, 0.0f)
+            .putFloat(KEY_CALIBRATION_OFFSET_Y, 0.0f)
+            .putBoolean(KEY_SCREEN_CALIBRATED, false)
             .apply()
     }
 

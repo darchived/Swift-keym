@@ -13,12 +13,34 @@ import java.util.ArrayList;
  * Root JSON-serializable container matching MojoLauncher / PojavLauncher's customcontrols format.
  */
 public class CustomControls {
+
+    public static class RPadConfig {
+        public boolean enabled = false;
+        public float sensitivity = 1.0f;
+        public float xPct = 0.62f;
+        public float yPct = 0.25f;
+        public float wDp = 220f;
+        public float hDp = 180f;
+
+        public RPadConfig() {
+        }
+
+        public void ensureValid() {
+            if (sensitivity < 0.2f || sensitivity > 5.0f) sensitivity = Math.max(0.2f, Math.min(5.0f, sensitivity));
+            if (xPct < 0f || xPct > 0.95f) xPct = Math.max(0f, Math.min(0.95f, xPct));
+            if (yPct < 0f || yPct > 0.95f) yPct = Math.max(0f, Math.min(0.95f, yPct));
+            if (wDp < 100f) wDp = 220f;
+            if (hDp < 90f) hDp = 180f;
+        }
+    }
+
     public int version = 8;
     public float scaledAt = 100f;
     public String gameName = "";
     public ArrayList<ControlData> mControlDataList = new ArrayList<>();
     public ArrayList<ControlDrawerData> mDrawerDataList = new ArrayList<>();
     public ArrayList<ControlJoystickData> mJoystickDataList = new ArrayList<>();
+    public RPadConfig rPad = null;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -38,6 +60,9 @@ public class CustomControls {
         }
         for (ControlJoystickData joy : mJoystickDataList) {
             if (joy != null) joy.ensureValid();
+        }
+        if (rPad != null) {
+            rPad.ensureValid();
         }
     }
 

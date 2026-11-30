@@ -6,16 +6,49 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 /**
- * JNI wrapper for Linux /dev/uinput virtual mouse & keyboard injection.
- * Separates SwiftKeyM-VirtualMouse and SwiftKeyM-VirtualKeyboard into distinct uinput devices
- * to bypass Android EventHub mouse-key classification bugs.
+ * JNI wrapper for Linux /dev/uinput virtual mouse, keyboard & gamepad injection.
+ * Separates SwiftKeyM-VirtualMouse, SwiftKeyM-VirtualKeyboard, and SwiftKeyM-VirtualGamepad
+ * into distinct uinput devices to bypass Android EventHub classification issues.
  */
 public final class UinputBridge {
     private static final String TAG = "UinputBridge";
 
+    // Mouse buttons
     public static final int BTN_LEFT = 0x110;
     public static final int BTN_RIGHT = 0x111;
     public static final int BTN_MIDDLE = 0x112;
+    public static final int BTN_SIDE = 0x113;   // Forward (MB4)
+    public static final int BTN_EXTRA = 0x114;  // Back (MB5)
+
+    // Gamepad buttons (Linux input-event-codes.h / Android Generic.kl)
+    public static final int BTN_SOUTH = 0x130;  // A / Cross
+    public static final int BTN_EAST = 0x131;   // B / Circle
+    public static final int BTN_NORTH = 0x133;  // Linux BTN_X (0x133) -> Android BUTTON_X
+    public static final int BTN_WEST = 0x134;   // Linux BTN_Y (0x134) -> Android BUTTON_Y
+    public static final int BTN_TL = 0x136;     // LB / L1
+    public static final int BTN_TR = 0x137;     // RB / R1
+    public static final int BTN_SELECT = 0x13a; // Select / View
+    public static final int BTN_START = 0x13b;  // Menu / Start
+    public static final int BTN_MODE = 0x13c;   // Home / Xbox Guide
+    public static final int BTN_THUMBL = 0x13d; // L3
+    public static final int BTN_THUMBR = 0x13e; // R3
+    public static final int BTN_TOUCH = 0x14a;  // Touchpad press
+    public static final int BTN_DPAD_UP = 0x220;
+    public static final int BTN_DPAD_DOWN = 0x221;
+    public static final int BTN_DPAD_LEFT = 0x222;
+    public static final int BTN_DPAD_RIGHT = 0x223;
+    public static final int KEY_RECORD = 167;   // Share / Capture
+    public static final int KEY_MICMUTE = 248;  // Mic Mute
+
+    // Gamepad analog axes
+    public static final int ABS_X = 0x00;
+    public static final int ABS_Y = 0x01;
+    public static final int ABS_Z = 0x02;      // Left Trigger (LT: 0..255)
+    public static final int ABS_RX = 0x03;
+    public static final int ABS_RY = 0x04;
+    public static final int ABS_RZ = 0x05;     // Right Trigger (RT: 0..255)
+    public static final int ABS_HAT0X = 0x10;  // D-Pad X (-1..1)
+    public static final int ABS_HAT0Y = 0x11;  // D-Pad Y (-1..1)
 
     private static boolean sNativeLoaded = false;
 
@@ -148,7 +181,33 @@ public final class UinputBridge {
         if (androidButton == MotionEvent.BUTTON_PRIMARY) return BTN_LEFT;
         if (androidButton == MotionEvent.BUTTON_SECONDARY) return BTN_RIGHT;
         if (androidButton == MotionEvent.BUTTON_TERTIARY) return BTN_MIDDLE;
+        if (androidButton == MotionEvent.BUTTON_FORWARD) return BTN_SIDE;
+        if (androidButton == MotionEvent.BUTTON_BACK) return BTN_EXTRA;
         return 0;
+    }
+
+    public static int toLinuxGamepadButton(int specialKeycode) {
+        switch (specialKeycode) {
+            case LwjglGlfwKeycode.GAMEPAD_A: return BTN_SOUTH;
+            case LwjglGlfwKeycode.GAMEPAD_B: return BTN_EAST;
+            case LwjglGlfwKeycode.GAMEPAD_X: return BTN_NORTH;
+            case LwjglGlfwKeycode.GAMEPAD_Y: return BTN_WEST;
+            case LwjglGlfwKeycode.GAMEPAD_LB: return BTN_TL;
+            case LwjglGlfwKeycode.GAMEPAD_RB: return BTN_TR;
+            case LwjglGlfwKeycode.GAMEPAD_DPAD_UP: return BTN_DPAD_UP;
+            case LwjglGlfwKeycode.GAMEPAD_DPAD_DOWN: return BTN_DPAD_DOWN;
+            case LwjglGlfwKeycode.GAMEPAD_DPAD_LEFT: return BTN_DPAD_LEFT;
+            case LwjglGlfwKeycode.GAMEPAD_DPAD_RIGHT: return BTN_DPAD_RIGHT;
+            case LwjglGlfwKeycode.GAMEPAD_L3: return BTN_THUMBL;
+            case LwjglGlfwKeycode.GAMEPAD_R3: return BTN_THUMBR;
+            case LwjglGlfwKeycode.GAMEPAD_TOUCHPAD: return BTN_TOUCH;
+            case LwjglGlfwKeycode.GAMEPAD_SELECT: return BTN_SELECT;
+            case LwjglGlfwKeycode.GAMEPAD_HOME: return BTN_MODE;
+            case LwjglGlfwKeycode.GAMEPAD_MENU: return BTN_START;
+            case LwjglGlfwKeycode.GAMEPAD_SHARE: return KEY_RECORD;
+            case LwjglGlfwKeycode.GAMEPAD_MIC_MUTE: return KEY_MICMUTE;
+            default: return 0;
+        }
     }
 
     public static int toLinuxKeyCode(int androidKeyCode) {
@@ -179,6 +238,16 @@ public final class UinputBridge {
             return nativeOpenKeyboardUinput();
         } catch (Throwable t) {
             Log.w(TAG, "nativeOpenKeyboardUinput threw", t);
+            return -1;
+        }
+    }
+
+    public static int openGamepadDevice() {
+        if (!sNativeLoaded) return -1;
+        try {
+            return nativeOpenGamepadUinput();
+        } catch (Throwable t) {
+            Log.w(TAG, "nativeOpenGamepadUinput threw", t);
             return -1;
         }
     }
@@ -234,6 +303,42 @@ public final class UinputBridge {
         }
     }
 
+    public static boolean injectGamepadButton(int fd, int linuxBtnCode, boolean down) {
+        if (!sNativeLoaded || fd < 0 || linuxBtnCode <= 0) return false;
+        try {
+            return nativeInjectGamepadButton(fd, linuxBtnCode, down);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean injectGamepadAxis(int fd, int axisCode, int value) {
+        if (!sNativeLoaded || fd < 0) return false;
+        try {
+            return nativeInjectGamepadAxis(fd, axisCode, value);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean injectGamepadSticks(int fd, int lx, int ly, int rx, int ry) {
+        if (!sNativeLoaded || fd < 0) return false;
+        try {
+            return nativeInjectGamepadSticks(fd, lx, ly, rx, ry);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean injectGamepadHat(int fd, int hatX, int hatY) {
+        if (!sNativeLoaded || fd < 0) return false;
+        try {
+            return nativeInjectGamepadHat(fd, hatX, hatY);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static void closeDevice(int fd) {
         if (!sNativeLoaded || fd < 0) return;
         try {
@@ -245,10 +350,15 @@ public final class UinputBridge {
     private static native void nativeDestroyUinput();
     private static native int nativeOpenMouseUinput();
     private static native int nativeOpenKeyboardUinput();
+    private static native int nativeOpenGamepadUinput();
     private static native boolean nativeInjectMouseButton(int fd, int linuxButton, boolean down);
     private static native boolean nativeInjectMouseMove(int fd, int dx, int dy);
     private static native boolean nativeInjectMouseKeepAlive(int fd);
     private static native boolean nativeInjectMouseScroll(int fd, int vScroll, int hScroll);
     private static native boolean nativeInjectKey(int fd, int linuxKeyCode, boolean down);
+    private static native boolean nativeInjectGamepadButton(int fd, int linuxBtnCode, boolean down);
+    private static native boolean nativeInjectGamepadAxis(int fd, int axisCode, int value);
+    private static native boolean nativeInjectGamepadSticks(int fd, int lx, int ly, int rx, int ry);
+    private static native boolean nativeInjectGamepadHat(int fd, int hatX, int hatY);
     private static native void nativeCloseUinput(int fd);
 }

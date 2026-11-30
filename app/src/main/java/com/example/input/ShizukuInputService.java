@@ -7,7 +7,10 @@ import android.view.MotionEvent;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -15,9 +18,10 @@ import java.util.concurrent.Executors;
 public class ShizukuInputService extends IInputService.Stub {
     private static final String TAG = "ShizukuInputService";
 
-    // Separate kernel virtual USB mouse & keyboard (/dev/uinput) file descriptors
+    // Separate kernel virtual USB mouse, keyboard & gamepad (/dev/uinput) file descriptors
     private volatile int uinputMouseFd = -1;
     private volatile int uinputKbdFd = -1;
+    private volatile int uinputGamepadFd = -1;
     private float uinputRelAccX = 0f;
     private float uinputRelAccY = 0f;
     private long lastMoveNanoTime = 0L;
@@ -29,8 +33,20 @@ public class ShizukuInputService extends IInputService.Stub {
     private volatile String lastPointerCaptureFocus = "unknown";
     private volatile long lastMouseActivityMs = 0L;
     private volatile long lastCaptureProbeMs = 0L;
+    private volatile float smoothingFactor = 5.0f;
 
     private final Object mouseLock = new Object();
+    private final Object gamepadLock = new Object();
+    private final Set<Integer> activeGamepadButtons = Collections.synchronizedSet(new HashSet<>());
+    private volatile int curGpLx = 0;
+    private volatile int curGpLy = 0;
+    private volatile int curGpRx = 0;
+    private volatile int curGpRy = 0;
+    private volatile int curGpLt = 0;
+    private volatile int curGpRt = 0;
+    private volatile int curGpHatX = 0;
+    private volatile int curGpHatY = 0;
+
     private final ConcurrentHashMap<Integer, Long> keyDownTimes = new ConcurrentHashMap<>();
     private final ExecutorService shellExecutor = Executors.newSingleThreadExecutor();
     private volatile int activeMetaState = 0;
@@ -78,6 +94,26 @@ public class ShizukuInputService extends IInputService.Stub {
             uinputKbdFd = -1;
             Log.w(TAG, "Virtual Keyboard /dev/uinput unavailable (code=" + kbdFd + ")");
         }
+
+        int gamepadFd = UinputBridge.openGamepadDevice();
+        if (gamepadFd >= 0) {
+            uinputGamepadFd = gamepadFd;
+            Log.i(TAG, "Registered kernel /dev/uinput virtual Gamepad (fd=" + gamepadFd + ")");
+        } else {
+            uinputGamepadFd = -1;
+            Log.w(TAG, "Virtual Gamepad /dev/uinput unavailable (code=" + gamepadFd + ")");
+        }
+    }
+
+    private int ensureGamepadFdLocked() {
+        if (uinputGamepadFd < 0) {
+            int fd = UinputBridge.openGamepadDevice();
+            if (fd >= 0) {
+                uinputGamepadFd = fd;
+                Log.i(TAG, "Lazy-opened Virtual Gamepad /dev/uinput (fd=" + fd + ")");
+            }
+        }
+        return uinputGamepadFd;
     }
 
     @Override
@@ -158,16 +194,22 @@ public class ShizukuInputService extends IInputService.Stub {
         }
     }
 
+    @Override
+    public void setSmoothingFactor(float factor) {
+        float clamped = Math.max(1.0f, Math.min(10.0f, factor));
+        this.smoothingFactor = clamped;
+        Log.i(TAG, "Aim-assist smoothing factor set to: " + clamped);
+    }
+
     /**
      * Computes dt-adaptive velocity & filtered displacement using System.nanoTime()
-     * so rapid/variable frame cadences stay smooth without fixed-interval assumptions.
+     * and configurable smoothing factor (1.0 = instant snap, 10.0 = anti-jitter).
      */
     public float[] computeNanoTimeVelocityStep(float dx, float dy, long nowNs) {
         long elapsedNs = (lastMoveNanoTime > 0L) ? (nowNs - lastMoveNanoTime) : 0L;
         lastMoveNanoTime = nowNs;
 
         if (elapsedNs <= 0L || elapsedNs > 80_000_000L) {
-            // New motion burst or >80ms gap: seed velocity cleanly without distorting initial sample
             double seedDt = 0.008;
             smoothedVelX = (float) (dx / seedDt);
             smoothedVelY = (float) (dy / seedDt);
@@ -177,15 +219,17 @@ public class ShizukuInputService extends IInputService.Stub {
         double dtSec = Math.min(0.050, Math.max(0.001, elapsedNs / 1_000_000_000.0));
         double instVx = dx / dtSec;
         double instVy = dy / dtSec;
-        // Continuous 12ms exponential time-constant filter based on actual elapsed nanoseconds
-        double alpha = 1.0 - Math.exp(-dtSec / 0.012);
+        double tau = 0.004 + (smoothingFactor / 10.0) * 0.020;
+        double alpha = 1.0 - Math.exp(-dtSec / tau);
         smoothedVelX = (float) (smoothedVelX + alpha * (instVx - smoothedVelX));
         smoothedVelY = (float) (smoothedVelY + alpha * (instVy - smoothedVelY));
 
         float velStepX = (float) (smoothedVelX * dtSec);
         float velStepY = (float) (smoothedVelY * dtSec);
-        float outDx = dx * 0.72f + velStepX * 0.28f;
-        float outDy = dy * 0.72f + velStepY * 0.28f;
+        float snapWeight = 0.95f - (smoothingFactor / 10.0f) * 0.40f;
+        float smoothWeight = 1.0f - snapWeight;
+        float outDx = dx * snapWeight + velStepX * smoothWeight;
+        float outDy = dy * snapWeight + velStepY * smoothWeight;
         return new float[]{outDx, outDy, smoothedVelX, smoothedVelY};
     }
 
@@ -226,6 +270,86 @@ public class ShizukuInputService extends IInputService.Stub {
                     UinputBridge.injectMouseScroll(uinputMouseFd, iv, ih);
                     lastMouseActivityMs = SystemClock.uptimeMillis();
                 }
+            }
+        }
+    }
+
+    @Override
+    public void injectGamepadButton(int linuxBtnCode, boolean down) {
+        if (linuxBtnCode <= 0) return;
+        synchronized (gamepadLock) {
+            int fd = ensureGamepadFdLocked();
+            if (fd < 0) return;
+            if (down) {
+                activeGamepadButtons.add(linuxBtnCode);
+            } else {
+                activeGamepadButtons.remove(linuxBtnCode);
+            }
+            UinputBridge.injectGamepadButton(fd, linuxBtnCode, down);
+        }
+    }
+
+    @Override
+    public void injectGamepadAxis(int axisCode, int value) {
+        synchronized (gamepadLock) {
+            int fd = ensureGamepadFdLocked();
+            if (fd < 0) return;
+            if (axisCode == UinputBridge.ABS_Z) curGpLt = value;
+            else if (axisCode == UinputBridge.ABS_RZ) curGpRt = value;
+            else if (axisCode == UinputBridge.ABS_X) curGpLx = value;
+            else if (axisCode == UinputBridge.ABS_Y) curGpLy = value;
+            else if (axisCode == UinputBridge.ABS_RX) curGpRx = value;
+            else if (axisCode == UinputBridge.ABS_RY) curGpRy = value;
+            UinputBridge.injectGamepadAxis(fd, axisCode, value);
+        }
+    }
+
+    @Override
+    public void injectGamepadSticks(int lx, int ly, int rx, int ry) {
+        synchronized (gamepadLock) {
+            int fd = ensureGamepadFdLocked();
+            if (fd < 0) return;
+            if (lx != Integer.MIN_VALUE) curGpLx = Math.max(-32768, Math.min(32767, lx));
+            if (ly != Integer.MIN_VALUE) curGpLy = Math.max(-32768, Math.min(32767, ly));
+            if (rx != Integer.MIN_VALUE) curGpRx = Math.max(-32768, Math.min(32767, rx));
+            if (ry != Integer.MIN_VALUE) curGpRy = Math.max(-32768, Math.min(32767, ry));
+            UinputBridge.injectGamepadSticks(fd, curGpLx, curGpLy, curGpRx, curGpRy);
+        }
+    }
+
+    @Override
+    public void injectGamepadHat(int hatX, int hatY) {
+        synchronized (gamepadLock) {
+            int fd = ensureGamepadFdLocked();
+            if (fd < 0) return;
+            curGpHatX = Math.max(-1, Math.min(1, hatX));
+            curGpHatY = Math.max(-1, Math.min(1, hatY));
+            UinputBridge.injectGamepadHat(fd, curGpHatX, curGpHatY);
+        }
+    }
+
+    @Override
+    public void resetGamepad() {
+        synchronized (gamepadLock) {
+            int fd = uinputGamepadFd;
+            List<Integer> pressed = new ArrayList<>(activeGamepadButtons);
+            activeGamepadButtons.clear();
+            curGpLx = 0;
+            curGpLy = 0;
+            curGpRx = 0;
+            curGpRy = 0;
+            curGpLt = 0;
+            curGpRt = 0;
+            curGpHatX = 0;
+            curGpHatY = 0;
+            if (fd >= 0) {
+                for (Integer code : pressed) {
+                    UinputBridge.injectGamepadButton(fd, code, false);
+                }
+                UinputBridge.injectGamepadSticks(fd, 0, 0, 0, 0);
+                UinputBridge.injectGamepadAxis(fd, UinputBridge.ABS_Z, 0);
+                UinputBridge.injectGamepadAxis(fd, UinputBridge.ABS_RZ, 0);
+                UinputBridge.injectGamepadHat(fd, 0, 0);
             }
         }
     }
@@ -348,7 +472,15 @@ public class ShizukuInputService extends IInputService.Stub {
         if ((state & MotionEvent.BUTTON_TERTIARY) != 0) {
             injectMouseButton(MotionEvent.BUTTON_TERTIARY, false);
         }
+        if ((state & MotionEvent.BUTTON_FORWARD) != 0) {
+            injectMouseButton(MotionEvent.BUTTON_FORWARD, false);
+        }
+        if ((state & MotionEvent.BUTTON_BACK) != 0) {
+            injectMouseButton(MotionEvent.BUTTON_BACK, false);
+        }
         mouseButtonState = 0;
+
+        resetGamepad();
     }
 
     @Override
@@ -381,12 +513,15 @@ public class ShizukuInputService extends IInputService.Stub {
         } catch (Throwable ignored) {
         }
         synchronized (mouseLock) {
-            try {
-                UinputBridge.destroyUinput();
-            } catch (Throwable ignored) {
+            synchronized (gamepadLock) {
+                try {
+                    UinputBridge.destroyUinput();
+                } catch (Throwable ignored) {
+                }
+                uinputMouseFd = -1;
+                uinputKbdFd = -1;
+                uinputGamepadFd = -1;
             }
-            uinputMouseFd = -1;
-            uinputKbdFd = -1;
         }
         setHardKeyboardImeSetting(true);
         try {

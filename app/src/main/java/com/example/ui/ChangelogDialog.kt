@@ -59,13 +59,31 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
-        version = "v1.0.5-aim-assist",
-        tag = "Latest Aim-Assist Upgrade",
+        version = "v1.0.6-new",
+        tag = "Latest Controller & Visual Picker Update",
         items = listOf(
-            "Explicit PointerCapture + GeForce NOW Ack Logging: OverlayService and InputBridge now invoke injectPointerCapture(true) before any injectMouseMove call and log live PointerCapture & GeForce NOW acknowledgment state transitions.",
-            "System.nanoTime() Velocity Engine: Refactored ShizukuInputService mouse movement and AI vision steering to compute continuous dt-adaptive velocity from System.nanoTime() rather than fixed intervals for jitter-free high-refresh camera movement.",
-            "ML Kit ObjectDetection Closest-Target FOV Lock: Added proximity-ranked ML Kit DetectedObject + Pose target selection strictly inside the FOV circle with exponential center-tracking smoothing and live green lock-on reticle.",
-            "APK Size Optimization: Enabled compressed native libraries (useLegacyPackaging) keeping debug and release APKs well under 100 MB."
+            "[ADDITIONS] Full Virtual Gamepad (/dev/uinput SwiftKeyM-VirtualGamepad): Hardware-level virtual Xbox/controller device supporting A/B/X/Y, LB/RB, analog LT/RT triggers, Left & Right analog sticks (ABS_X/Y/RX/RY), L3/R3 stick clicks, 8-way Integrated D-Pad, Touchpad click, Select, Home, Menu, Share, and Mic Mute.",
+            "[ADDITIONS] Gamepad Aim Look Toggle (Controller Icon): Top floating bar and settings drawer toggle that routes right-side swipe aiming to the Virtual Gamepad Right Stick with 16ms zero-drift center reset.",
+            "[ADDITIONS] Resizable R-Pad Swipe Surface: Flat, rectangular swipe touchpad with a bold \"R\" emblem and corner resize grip in Edit Mode, invisible Play Mode overlay, and preset JSON geometry persistence.",
+            "[ADDITIONS] Interactive Gaming Mouse Diagram & Side Buttons (MB4 / MB5): Tap Left/Right/Middle Click, Scroll Up/Down, Forward Side (MB4 / BTN_SIDE), Back Side (MB5 / BTN_EXTRA), or spawn the Virtual Mouse Pad.",
+            "[CHANGES] 3-Tab Visual Bind Picker (KEYB | GAMEPAD | MOUSE): Upgraded into a clean Grey & White modal featuring the full QWERTY keyboard, custom Canvas controller vector icons, and clickable top-down gaming mouse diagram.",
+            "[FIXES] Screen Projection Portrait/Landscape Lock Bug: Added live DisplayListener orientation monitoring in ScreenAssistService so capture buffers and VirtualDisplay resize properly from portrait launcher screens into landscape games."
+        )
+    ),
+    ChangelogRelease(
+        version = "v1.0.5-aim-assist",
+        tag = "Previous Aim-Assist Upgrade",
+        items = listOf(
+            "[ADDITIONS] 3-Step Screen Calibration Wizard: Interactive overlay that lets you tap your in-game reticle and test display scale to accurately map screen coordinates to mouse movement across all screen sizes and ultrawide aspect ratios.",
+            "[ADDITIONS] Maximum Target Distance Slider (10m–150m): Configurable distance filter comparing ML Kit depth and bounding height to ignore enemies that are too far away or hidden behind walls and cover.",
+            "[ADDITIONS] Aim Smoothing Factor Slider (1.0 to 10.0): Fine-tune between snappy, instant tracking (1.0) and high-damping anti-jitter smoothing (10.0) in both the in-game HUD drawer and main app.",
+            "[ADDITIONS] Distance & Calibration Live Telemetry: View real-time target distance (~Xm) and calibration scale status directly inside the in-game terminal.",
+            "[CHANGES] System.nanoTime() Dynamic Velocity: Mouse movement and aim-assist steering now calculate velocity with nanosecond precision rather than fixed ticks, eliminating micro-stutters during camera turns.",
+            "[CHANGES] Smart Closest-Target Selection: AI models automatically prioritize and track whichever enemy inside your FOV circle is closest to your crosshair.",
+            "[CHANGES] APK Size Under 70 MB: Compressed native libraries so the app installs faster and syncs cleanly with GitHub without size limit errors.",
+            "[FIXES] Camera Cursor-Flashing & Stutter: Removed idle keep-alive pulses in 3D Look mode so GeForce NOW maintains pointer capture without the mouse cursor flashing.",
+            "[FIXES] Leftover Ghost Mouse Pad on Shutdown: Completely clears all overlay windows and virtual pads from screen when turning off the service.",
+            "[FIXES] Shizuku Disconnect Stability: Protected all input calls with crash guards so disconnecting Shizuku never freezes or crashes the overlay."
         )
     ),
     ChangelogRelease(

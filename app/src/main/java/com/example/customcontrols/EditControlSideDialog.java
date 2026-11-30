@@ -593,8 +593,13 @@ public class EditControlSideDialog {
         int code = data.keycodes[slotIdx];
         slotBtn.setText(code == 0 ? "UNKNOWN" : LwjglGlfwKeycode.getKeyName(code).toUpperCase(Locale.US));
         slotBtn.setOnClickListener(v -> {
-            new VisualBindPickerDialog(context, isOverlayWindow, (selectedCode, label) -> {
+            new VisualBindPickerDialog(context, isOverlayWindow, parentLayout, (selectedCode, label) -> {
+                if (selectedCode == LwjglGlfwKeycode.GAMEPAD_LSTICK || selectedCode == LwjglGlfwKeycode.GAMEPAD_RSTICK) {
+                    windowHost.dismiss();
+                    return;
+                }
                 data.keycodes[slotIdx] = selectedCode;
+                data.isIntegratedDpad = (selectedCode == LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED);
                 slotBtn.setText(selectedCode == 0 ? "UNKNOWN" : label.toUpperCase(Locale.US));
                 if (slotIdx == 0 && (data.name == null || data.name.equals("New") || data.name.equals("Key") || data.name.equals("Sub"))) {
                     data.name = selectedCode == 0 ? "New" : label;
