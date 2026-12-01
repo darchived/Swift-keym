@@ -48,8 +48,6 @@ import com.example.input.InputBridge
 import com.example.input.LwjglGlfwKeycode
 import com.example.input.MacroEngine
 import com.example.input.ShizukuHelper
-import com.example.vision.AiVisionTerminalBus
-import com.example.vision.ScreenAssistService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -169,7 +167,6 @@ class OverlayService : Service() {
     private var settingsDrawer: FloatingSettingsDrawerView? = null
     private var keyboardDrawer: FloatingKeyboardDrawerView? = null
     private var radialWheelView: RadialWheelOverlayView? = null
-    private var calibrationWizard: ScreenCalibrationWizardView? = null
 
     // Live Input HUD Pill (Shizuku state, weapon slot G1/G2, aim/gyro mode, panic Release All)
     private var liveHudPillRoot: LinearLayout? = null
@@ -207,8 +204,6 @@ class OverlayService : Service() {
     private var touchRippleParams: WindowManager.LayoutParams? = null
     private var crosshairView: CrosshairOverlayView? = null
     private var crosshairParams: WindowManager.LayoutParams? = null
-    private var fovCircleView: FovCircleOverlayView? = null
-    private var fovCircleParams: WindowManager.LayoutParams? = null
 
     private var isHudHidden = false
     private var isFreeLookActive = false
@@ -224,36 +219,58 @@ class OverlayService : Service() {
     private val antiRecoilHandler = Handler(Looper.getMainLooper())
     private val antiRecoilRunnable = object : Runnable {
         override fun run() {
-            val isShooting = InputBridge.isPrimaryMouseDown
+            val isShooting = InputBridge.isPrimaryMouseDown || InputBridge.isGamepadRtDown
+            val isAds = InputBridge.isSecondaryMouseDown || InputBridge.isGamepadLtDown
             val now = SystemClock.uptimeMillis()
             if (isShooting && !lastPrimaryMouseDown) {
                 shootPressStartTime = now
             }
             lastPrimaryMouseDown = isShooting
 
-            if (_isRunning.value && !isHudHidden && controlLayout?.isModifiable != true && !isFreeLookActive) {
-                val recoilAdsOnly = ControlLayoutManager.isRecoilAdsOnly(this@OverlayService)
-                if (isShooting && (!recoilAdsOnly || InputBridge.isSecondaryMouseDown)) {
-                    val slot = ControlLayoutManager.getActiveRecoilSlot(this@OverlayService)
-                    val elapsed = now - shootPressStartTime
-                    val stageRecoilY = when {
-                        elapsed <= 350L -> ControlLayoutManager.getRecoilEarlyY(this@OverlayService, slot)
-                        elapsed <= 1200L -> ControlLayoutManager.getRecoilMidY(this@OverlayService, slot)
-                        else -> ControlLayoutManager.getRecoilLateY(this@OverlayService, slot)
-                    }
-                    val recoilX = ControlLayoutManager.getRecoilDriftX(this@OverlayService, slot)
-                    if (stageRecoilY > 0f || recoilX != 0f) {
-                        val isKick = elapsed <= 350L
-                        val kickBoost = ControlLayoutManager.getAimInitialKickBoost(this@OverlayService)
-                        val activeAimZone = aimZoneView
-                        if (activeAimZone != null && isAimEnabled) {
-                            activeAimZone.addRecoilTick(recoilX, stageRecoilY, kickBoost, isKick)
-                        } else {
-                            val kickMultiplier = if (isKick) (1.0f + kickBoost) else 1.0f
-                            InputBridge.sendMouseMove(recoilX, stageRecoilY * kickMultiplier)
-                        }
+            val canRun = _isRunning.value && !isHudHidden && controlLayout?.isModifiable != true && !isFreeLookActive
+            val recoilMaster = ControlLayoutManager.isRecoilEnabled(this@OverlayService)
+            val recoilAdsOnly = ControlLayoutManager.isRecoilAdsOnly(this@OverlayService)
+            val adsSatisfied = !recoilAdsOnly || isAds
+
+            val mouseRecoilActive = canRun && recoilMaster &&
+                ControlLayoutManager.isRecoilMouseEnabled(this@OverlayService) &&
+                isShooting && adsSatisfied
+            val gpRecoilActive = canRun && recoilMaster &&
+                ControlLayoutManager.isRecoilGamepadEnabled(this@OverlayService) &&
+                isShooting && adsSatisfied
+
+            if (mouseRecoilActive || gpRecoilActive) {
+                val slot = ControlLayoutManager.getActiveRecoilSlot(this@OverlayService)
+                val elapsed = now - shootPressStartTime
+                val stageRecoilY = when {
+                    elapsed <= 350L -> ControlLayoutManager.getRecoilEarlyY(this@OverlayService, slot)
+                    elapsed <= 1200L -> ControlLayoutManager.getRecoilMidY(this@OverlayService, slot)
+                    else -> ControlLayoutManager.getRecoilLateY(this@OverlayService, slot)
+                }
+                val recoilX = ControlLayoutManager.getRecoilDriftX(this@OverlayService, slot)
+                val isKick = elapsed <= 350L
+                val kickBoost = ControlLayoutManager.getAimInitialKickBoost(this@OverlayService)
+                val kickMultiplier = if (isKick) (1.0f + kickBoost) else 1.0f
+
+                if (mouseRecoilActive && (stageRecoilY > 0f || recoilX != 0f)) {
+                    val activeAimZone = aimZoneView
+                    if (activeAimZone != null && isAimEnabled) {
+                        activeAimZone.addRecoilTick(recoilX, stageRecoilY, kickBoost, isKick)
+                    } else {
+                        InputBridge.sendMouseMove(recoilX, stageRecoilY * kickMultiplier)
                     }
                 }
+
+                if (gpRecoilActive && (stageRecoilY > 0f || recoilX != 0f)) {
+                    val gpMult = ControlLayoutManager.getGpRecoilMult(this@OverlayService)
+                    val gpStickY = kotlin.math.round(stageRecoilY * kickMultiplier * 4500f * gpMult).toInt().coerceIn(0, 24000)
+                    val gpStickX = kotlin.math.round(recoilX * 4500f * gpMult).toInt().coerceIn(-24000, 24000)
+                    InputBridge.setGamepadRecoilOffset(gpStickX, gpStickY)
+                } else {
+                    InputBridge.setGamepadRecoilOffset(0, 0)
+                }
+            } else {
+                InputBridge.setGamepadRecoilOffset(0, 0)
             }
             antiRecoilHandler.postDelayed(this, 16L)
         }
@@ -435,19 +452,6 @@ class OverlayService : Service() {
             ShizukuHelper.bindInputService(this)
         } catch (_: Throwable) {
         }
-        ScreenAssistService.steerSink = { dx, dy ->
-            if (!isHudHidden && controlLayout?.isModifiable != true && !isFreeLookActive && calibrationWizard?.isShowing != true) {
-                val zone = aimZoneView
-                if (zone != null) {
-                    zone.addAiAssistDelta(dx, dy)
-                } else {
-                    if (!InputBridge.isPointerCaptureActive) {
-                        InputBridge.injectPointerCapture(true)
-                    }
-                    InputBridge.sendMouseMove(dx, dy)
-                }
-            }
-        }
         serviceScope.launch {
             InputBridge.pointerCaptureStatus.collect { status ->
                 android.util.Log.i("OverlayService", "PointerCapture status changed -> $status (ack=${InputBridge.isPointerCaptureAcknowledged})")
@@ -503,7 +507,6 @@ class OverlayService : Service() {
                 val unified = ControlLayoutManager.getAimSensX(this)
                 controlLayout?.aimSensitivity = unified
                 controlLayout?.isSnapToGridEnabled = ControlLayoutManager.isSnapToGridEnabled(this)
-                syncFovCircleFromPrefs()
                 updateLiveHudPill()
                 startOrStopGameWatcher()
                 return START_STICKY
@@ -536,10 +539,9 @@ class OverlayService : Service() {
             setupRPadWindow()
             // Layer 2 (Middle): Individual Control Windows via ControlLayout WindowOverlayHost
             setupDetachedControlLayout()
-            // Layer 3 (Visual-Only Non-Touchable): Center Crosshair, Touch Ripple & FOV Circle windows
+            // Layer 3 (Visual-Only Non-Touchable): Center Crosshair & Touch Ripple windows
             setupCrosshairWindow()
             setupTouchRippleWindow()
-            setupFovCircleWindow()
             // Layer 4 (Top Chrome): Top Pill Bar, Quick-Aim Chip, Persistent Eye Button & Live HUD Pill
             setupTopFloatingBar()
             setupQuickAimButton()
@@ -913,49 +915,6 @@ class OverlayService : Service() {
         crosshairParams = params
         addOverlayViewSafely(view, params)
         syncCrosshairFromPrefs()
-    }
-
-    private fun setupFovCircleWindow() {
-        val view = FovCircleOverlayView(this)
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-        fovCircleView = view
-        fovCircleParams = params
-        addOverlayViewSafely(view, params)
-        syncFovCircleFromPrefs()
-    }
-
-    private fun syncFovCircleFromPrefs() {
-        val view = fovCircleView ?: return
-        val params = fovCircleParams ?: return
-        val fovVisible = ControlLayoutManager.isAiFovCircleVisible(this)
-        val enabled = fovVisible && !isHudHidden
-        view.visibility = if (enabled) View.VISIBLE else View.GONE
-        params.flags = BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        if (enabled) {
-            params.width = WindowManager.LayoutParams.MATCH_PARENT
-            params.height = WindowManager.LayoutParams.MATCH_PARENT
-        } else {
-            params.width = 0
-            params.height = 0
-        }
-        if (view.isAttachedToWindow) {
-            try {
-                windowManager.updateViewLayout(view, params)
-                view.invalidate()
-            } catch (_: Throwable) {}
-        }
     }
 
     private fun syncCrosshairFromPrefs() {
@@ -1355,7 +1314,8 @@ class OverlayService : Service() {
         if (!enabled) return
 
         val shizukuDot = if (InputBridge.isServiceConnected.value) "●" else "○"
-        val slot = "G${ControlLayoutManager.getActiveRecoilSlot(this)}"
+        val recoilOn = ControlLayoutManager.isRecoilEnabled(this)
+        val slot = if (recoilOn) "G${ControlLayoutManager.getActiveRecoilSlot(this)}" else "OFF"
         val zoom = ControlLayoutManager.getZoomLabel(ControlLayoutManager.getAimZoomLevel(this))
         val mode = when {
             isFreeLookActive -> "FREE"
@@ -1365,14 +1325,8 @@ class OverlayService : Service() {
         }
         val gyroTag = if (ControlLayoutManager.isGyroEnabled(this)) " • GYRO" else ""
         val rPadTag = if (ControlLayoutManager.isRPadEnabled(this)) " • R-PAD" else ""
-        val aiStr = ControlLayoutManager.getAiAimStrength(this)
-        val aiTag = if (AiVisionTerminalBus.isScreenVisionActive.value && ControlLayoutManager.isAiAimEnabled(this)) {
-            String.format(java.util.Locale.US, " • AI:%.1f", aiStr)
-        } else {
-            ""
-        }
         val swipeTag = if (liveSwipeFeedbackText.isNotEmpty()) " • $liveSwipeFeedbackText" else ""
-        tv.text = "$shizukuDot $slot • $mode($zoom)$gyroTag$rPadTag$aiTag$swipeTag"
+        tv.text = "$shizukuDot $slot • $mode($zoom)$gyroTag$rPadTag$swipeTag"
     }
 
     private fun releaseAllKeysPanic() {
@@ -1650,7 +1604,6 @@ class OverlayService : Service() {
                     override fun onAimProfileUpdated() {
                         hud.aimSensitivity = ControlLayoutManager.getAimSensX(this@OverlayService)
                         hud.isSnapToGridEnabled = ControlLayoutManager.isSnapToGridEnabled(this@OverlayService)
-                        syncFovCircleFromPrefs()
                         updateLiveHudPill()
                     }
 
@@ -1696,10 +1649,6 @@ class OverlayService : Service() {
                         cogToggleBtn?.setColorFilter(if (visible) 0xFFE0E0E0.toInt() else 0xFFFFFFFF.toInt())
                     }
 
-                    override fun onOpenCalibrationWizard() {
-                        openScreenCalibrationWizard()
-                    }
-
                     override fun isGamepadAimEnabled(): Boolean = isGamepadAimEnabled
 
                     override fun onSetGamepadAimEnabled(enabled: Boolean) {
@@ -1716,24 +1665,6 @@ class OverlayService : Service() {
             drawer.toggle()
         } catch (t: Throwable) {
             Toast.makeText(this, "Menu error: ${t.message ?: "failed"}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun openScreenCalibrationWizard() {
-        if (calibrationWizard?.isShowing == true) return
-        try {
-            settingsDrawer?.dismiss()
-            val wizard = ScreenCalibrationWizardView(this, windowManager) { saved ->
-                calibrationWizard = null
-                if (saved) {
-                    syncFovCircleFromPrefs()
-                }
-            }
-            calibrationWizard = wizard
-            wizard.show()
-        } catch (t: Throwable) {
-            calibrationWizard = null
-            Toast.makeText(this, "Calibration error: ${t.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1798,7 +1729,6 @@ class OverlayService : Service() {
             setChromeWindowVisible(liveHudPillRoot, liveHudPillParams, false)
             setChromeWindowVisible(virtualMousePadView, virtualMousePadParams, false)
             setChromeWindowVisible(rPadView, rPadParams, false)
-            setChromeWindowVisible(fovCircleView, fovCircleParams, false)
             eyeButton?.setImageResource(R.drawable.ic_eye_off)
         } else {
             // Restore individual control windows according to their logical visibility
@@ -1811,7 +1741,6 @@ class OverlayService : Service() {
             setChromeWindowVisible(quickAimButton, quickAimParams, true)
             syncVirtualMousePadFromPrefs()
             syncRPadFromPrefs()
-            syncFovCircleFromPrefs()
             updateLiveHudPill()
             eyeButton?.setImageResource(R.drawable.ic_eye_open)
             gyroController?.paused = hud.isModifiable
@@ -1861,12 +1790,6 @@ class OverlayService : Service() {
         }
         radialWheelView = null
 
-        try {
-            calibrationWizard?.dismiss(false)
-        } catch (_: Throwable) {
-        }
-        calibrationWizard = null
-
         val allViews = LinkedHashSet<View>()
         allViews.addAll(controlWindows.keys)
         allViews.addAll(activeOverlayViews)
@@ -1875,7 +1798,6 @@ class OverlayService : Service() {
             virtualMousePadView,
             rPadView,
             crosshairView,
-            fovCircleView,
             touchRippleView,
             topBarRoot,
             quickAimButton,
@@ -1906,7 +1828,6 @@ class OverlayService : Service() {
         rPadView = null
         rPadParams = null
         crosshairView = null
-        fovCircleView = null
         topBarRoot = null
         cogToggleBtn = null
         keyboardToggleBtn = null
@@ -1947,7 +1868,6 @@ class OverlayService : Service() {
         gyroController?.onDeltaListener = null
         gyroController?.stop()
         gyroController = null
-        ScreenAssistService.steerSink = null
         InputBridge.setSpecialActionListener(null)
         InputBridge.setMenuKeyListener(null)
         InputBridge.setWeaponSlotListener(null)
@@ -2232,15 +2152,6 @@ class OverlayService : Service() {
             synchronized(aimLock) {
                 pendingDx += dx
                 pendingDy += dy
-            }
-            startFlushLoop()
-        }
-
-        fun addAiAssistDelta(aiDx: Float, aiDy: Float) {
-            if (isHudHidden || controlLayout?.isModifiable == true || isFreeLookActive || calibrationWizard?.isShowing == true) return
-            synchronized(aimLock) {
-                pendingDx += aiDx
-                pendingDy += aiDy
             }
             startFlushLoop()
         }

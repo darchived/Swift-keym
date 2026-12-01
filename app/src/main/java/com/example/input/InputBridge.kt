@@ -12,8 +12,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Toast
 import com.example.BuildConfig
-import com.example.SwiftKeyMApp
-import com.example.customcontrols.ControlLayoutManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,83 +87,22 @@ object InputBridge {
     @Volatile
     private var lastCaptureProbeAttemptMs: Long = 0L
 
+    @Volatile
+    var isGamepadRtDown: Boolean = false
+        private set
+
+    @Volatile
+    var isGamepadLtDown: Boolean = false
+        private set
+
+    @Volatile
+    private var lastGpRecoilRx: Int = 0
+
+    @Volatile
+    private var lastGpRecoilRy: Int = 0
+
     private val heldGlfwKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    @Volatile
-    private var isTurboRtRunning = false
-    @Volatile
-    private var isCombatFireRunning = false
-
-    private val turboRtRunnable = object : Runnable {
-        var triggerDown = false
-        override fun run() {
-            if (!isTurboRtRunning) return
-            triggerDown = !triggerDown
-            val svc = inputService ?: return
-            val valAxis = if (triggerDown) 255 else 0
-            try {
-                svc.injectGamepadAxis(UinputBridge.ABS_RZ, valAxis)
-                svc.injectGamepadButton(UinputBridge.BTN_TR2, triggerDown)
-            } catch (_: Throwable) {}
-            val ctx = appContext ?: SwiftKeyMApp.instance
-            val cps = ControlLayoutManager.getGpTurboCps(ctx)
-            val halfPeriod = (1000L / cps.coerceIn(4, 15) / 2L).coerceAtLeast(20L)
-            mainHandler.postDelayed(this, halfPeriod)
-        }
-    }
-
-    private val crouchStrafeRunnable = object : Runnable {
-        var crouchState = false
-        override fun run() {
-            if (!isCombatFireRunning) return
-            crouchState = !crouchState
-            val svc = inputService ?: return
-            try {
-                svc.injectGamepadButton(UinputBridge.BTN_EAST, crouchState)
-            } catch (_: Throwable) {}
-            mainHandler.postDelayed(this, 220L)
-        }
-    }
-
-    private fun onFiringStateChanged(firing: Boolean) {
-        val ctx = appContext ?: SwiftKeyMApp.instance
-        val turboEnabled = ControlLayoutManager.isGpTurboRtEnabled(ctx)
-        if (turboEnabled) {
-            if (firing && !isTurboRtRunning) {
-                isTurboRtRunning = true
-                turboRtRunnable.triggerDown = true
-                mainHandler.post(turboRtRunnable)
-            } else if (!firing && isTurboRtRunning) {
-                isTurboRtRunning = false
-                mainHandler.removeCallbacks(turboRtRunnable)
-                inputService?.injectGamepadAxis(UinputBridge.ABS_RZ, 0)
-                inputService?.injectGamepadButton(UinputBridge.BTN_TR2, false)
-            }
-        }
-
-        val combatMode = ControlLayoutManager.getGpCombatFireMode(ctx)
-        if (combatMode == 1) {
-            try {
-                inputService?.injectGamepadButton(UinputBridge.BTN_EAST, firing)
-            } catch (_: Throwable) {}
-        } else if (combatMode == 2) {
-            if (firing && !isCombatFireRunning) {
-                isCombatFireRunning = true
-                crouchStrafeRunnable.crouchState = true
-                try {
-                    inputService?.injectGamepadButton(UinputBridge.BTN_EAST, true)
-                } catch (_: Throwable) {}
-                mainHandler.postDelayed(crouchStrafeRunnable, 220L)
-            } else if (!firing && isCombatFireRunning) {
-                isCombatFireRunning = false
-                mainHandler.removeCallbacks(crouchStrafeRunnable)
-                try {
-                    inputService?.injectGamepadButton(UinputBridge.BTN_EAST, false)
-                } catch (_: Throwable) {}
-            }
-        }
-    }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         refreshShizukuState()
@@ -175,6 +112,10 @@ object InputBridge {
         inputService = null
         isPrimaryMouseDown = false
         isSecondaryMouseDown = false
+        isGamepadRtDown = false
+        isGamepadLtDown = false
+        lastGpRecoilRx = 0
+        lastGpRecoilRy = 0
         isPointerCaptureActive = false
         isPointerCaptureAcknowledged = false
         _pointerCaptureStatus.value = "DISCONNECTED"
@@ -213,13 +154,7 @@ object InputBridge {
                         } catch (_: Throwable) {
                         }
                     }
-                    val initFactor = appContext?.let { ctx ->
-                        try {
-                            com.example.customcontrols.ControlLayoutManager.getAiSmoothingFactor(ctx)
-                        } catch (_: Throwable) {
-                            5.0f
-                        }
-                    } ?: 5.0f
+                    val initFactor = 5.0f
                     try {
                         svc.setSmoothingFactor(initFactor)
                     } catch (_: Throwable) {
@@ -393,18 +328,19 @@ object InputBridge {
                 return
             }
             LwjglGlfwKeycode.GAMEPAD_LT -> {
+                isGamepadLtDown = down
                 if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
                 sendGamepadAxis(UinputBridge.ABS_Z, if (down) 255 else 0)
                 sendGamepadButton(UinputBridge.BTN_TL2, down)
                 return
             }
             LwjglGlfwKeycode.GAMEPAD_RT -> {
+                isGamepadRtDown = down
                 if (down) heldGlfwKeys.add(glfwKeycode) else heldGlfwKeys.remove(glfwKeycode)
-                onFiringStateChanged(down)
-                val ctx = appContext ?: SwiftKeyMApp.instance
-                if (!ControlLayoutManager.isGpTurboRtEnabled(ctx)) {
-                    sendGamepadAxis(UinputBridge.ABS_RZ, if (down) 255 else 0)
-                    sendGamepadButton(UinputBridge.BTN_TR2, down)
+                sendGamepadAxis(UinputBridge.ABS_RZ, if (down) 255 else 0)
+                sendGamepadButton(UinputBridge.BTN_TR2, down)
+                if (!down && !isPrimaryMouseDown) {
+                    setGamepadRecoilOffset(0, 0)
                 }
                 return
             }
@@ -460,7 +396,9 @@ object InputBridge {
     fun sendMouseButton(button: Int, down: Boolean) {
         if (button == MotionEvent.BUTTON_PRIMARY) {
             isPrimaryMouseDown = down
-            onFiringStateChanged(down)
+            if (!down && !isGamepadRtDown) {
+                setGamepadRecoilOffset(0, 0)
+            }
         } else if (button == MotionEvent.BUTTON_SECONDARY) {
             isSecondaryMouseDown = down
         }
@@ -541,7 +479,27 @@ object InputBridge {
     }
 
     @JvmStatic
+    fun setGamepadRecoilOffset(rxOffset: Int, ryOffset: Int) {
+        val clampedRx = rxOffset.coerceIn(-24000, 24000)
+        val clampedRy = ryOffset.coerceIn(-24000, 24000)
+        if (clampedRx == 0 && clampedRy == 0 && lastGpRecoilRx == 0 && lastGpRecoilRy == 0) {
+            return
+        }
+        lastGpRecoilRx = clampedRx
+        lastGpRecoilRy = clampedRy
+        val svc = inputService ?: return
+        try {
+            svc.setGamepadRecoilOffset(clampedRx, clampedRy)
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
     fun resetGamepad() {
+        isGamepadRtDown = false
+        isGamepadLtDown = false
+        lastGpRecoilRx = 0
+        lastGpRecoilRy = 0
         val svc = inputService ?: return
         try {
             svc.resetGamepad()
@@ -627,9 +585,6 @@ object InputBridge {
             else -> "ACTIVE_UINPUT ($focus)"
         }
         Log.i(TAG, "PointerCapture status changed: $summary -> ${_pointerCaptureStatus.value}")
-        com.example.vision.AiVisionTerminalBus.appendLog(
-            "POINTER-CAPTURE: ${_pointerCaptureStatus.value} ($summary)"
-        )
     }
 
     @JvmStatic
@@ -650,7 +605,9 @@ object InputBridge {
     fun resetAll() {
         isPrimaryMouseDown = false
         isSecondaryMouseDown = false
-        onFiringStateChanged(false)
+        isGamepadRtDown = false
+        isGamepadLtDown = false
+        setGamepadRecoilOffset(0, 0)
         heldGlfwKeys.clear()
         MacroEngine.cancelAll()
         val svc = inputService ?: return

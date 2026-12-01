@@ -302,13 +302,11 @@ Java_com_example_input_UinputBridge_nativeOpenGamepadUinput(JNIEnv *env, jclass 
 
     if (ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0 ||
         ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 ||
-        ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0 ||
-        ioctl(fd, UI_SET_EVBIT, EV_FF) < 0) {
+        ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0) {
         int err = errno;
         close(fd);
         return -err;
     }
-    ioctl(fd, UI_SET_FFBIT, FF_RUMBLE);
 
     /* Gamepad buttons (Xbox 360 / Android Generic.kl compatible; omit BTN_TOUCH to prevent touch misclassification) */
     ioctl(fd, UI_SET_KEYBIT, BTN_SOUTH);

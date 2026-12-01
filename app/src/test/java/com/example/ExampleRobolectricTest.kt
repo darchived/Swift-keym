@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.9-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.7-new • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -423,129 +423,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `ai aim assist preferences clamp strength fov radius opacity and toggles`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-
-        ControlLayoutManager.setAiAimEnabled(context, true)
-        assertTrue(ControlLayoutManager.isAiAimEnabled(context))
-        ControlLayoutManager.setAiAimEnabled(context, false)
-        assertFalse(ControlLayoutManager.isAiAimEnabled(context))
-
-        // Strength Levels: Low 0.5, Med 1.0, High 5.0 (clamped 0.5..5.0)
-        ControlLayoutManager.setAiAimStrength(context, 0.2f)
-        assertEquals(0.5f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
-        ControlLayoutManager.setAiAimStrength(context, 1.0f)
-        assertEquals(1.0f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
-        ControlLayoutManager.setAiAimStrength(context, 9.5f)
-        assertEquals(5.0f, ControlLayoutManager.getAiAimStrength(context), 0.01f)
-
-        ControlLayoutManager.setAiTeamFilterEnabled(context, false)
-        assertFalse(ControlLayoutManager.isAiTeamFilterEnabled(context))
-        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
-        assertTrue(ControlLayoutManager.isAiTeamFilterEnabled(context))
-
-        // FOV Circle 1 to 250 px clamping, visibility, and opacity (0=visible, 1=invisible)
-        ControlLayoutManager.setAiFovRadiusPx(context, 200f)
-        assertEquals(200f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 0.5f)
-        assertEquals(1.0f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 350f)
-        assertEquals(250.0f, ControlLayoutManager.getAiFovRadiusPx(context), 0.01f)
-        ControlLayoutManager.setAiFovCircleVisible(context, false)
-        assertFalse(ControlLayoutManager.isAiFovCircleVisible(context))
-        ControlLayoutManager.setAiFovCircleVisible(context, true)
-        assertTrue(ControlLayoutManager.isAiFovCircleVisible(context))
-
-        ControlLayoutManager.setAiFovOpacity(context, -0.5f)
-        assertEquals(0.0f, ControlLayoutManager.getAiFovOpacity(context), 0.01f)
-        ControlLayoutManager.setAiFovOpacity(context, 1.5f)
-        assertEquals(1.0f, ControlLayoutManager.getAiFovOpacity(context), 0.01f)
-    }
-
-    @Test
-    fun `ai vision analyzer tracks person inside fov circle gates on projection and skips teammates`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        ControlLayoutManager.setAiAimEnabled(context, true)
-        ControlLayoutManager.setAiAimStrength(context, 2.5f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 65f)
-        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
-        com.example.vision.AiVisionTerminalBus.clearLogs()
-
-        val w = 320
-        val h = 180
-        fun fillRect(bmp: android.graphics.Bitmap, l: Int, t: Int, r: Int, b: Int, color: Int) {
-            for (py in t until b) {
-                for (px in l until r) {
-                    bmp.setPixel(px, py, color)
-                }
-            }
-        }
-        val personColor = android.graphics.Color.rgb(210, 210, 210)
-        // 1. Person silhouette strictly INSIDE FOV circle right of center -> gated OFF until projection is active
-        val personBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        personBmp.eraseColor(android.graphics.Color.BLACK)
-        // Center is (160, 90). Draw vertical person silhouette at x=176..190, y=72..108
-        fillRect(personBmp, 176, 72, 190, 108, personColor)
-
-        var blockedSteer = 0
-        val analyzerGated = com.example.vision.AiAimVisionAnalyzer(context) { _, _ -> blockedSteer++ }
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzerGated.processBitmap(personBmp)
-        assertEquals("Should not steer when Projection is OFFLINE", 0, blockedSteer)
-
-        // Now mark Projection ONLINE -> MUST track & steer right (+dx)
-        var steeredDx = 0f
-        var steerCount = 0
-        val analyzerEnemy = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
-            steeredDx += dx
-            steerCount++
-        }
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzerEnemy.processBitmap(personBmp)
-        personBmp.recycle()
-
-        assertTrue("Expected steering toward person silhouette inside FOV circle", steerCount == 1 && steeredDx > 0.2f)
-        assertTrue(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isTracking == true)
-
-        // 2. Person surrounded by Cyan/Blue squad teammate guide -> MUST skip & NOT steer
-        val teamBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        teamBmp.eraseColor(android.graphics.Color.BLACK)
-        val cyanColor = android.graphics.Color.rgb(20, 195, 245)
-        fillRect(teamBmp, 176, 72, 190, 108, personColor)
-        fillRect(teamBmp, 168, 62, 196, 71, cyanColor)
-
-        var teamSteerCount = 0
-        val analyzerTeam = com.example.vision.AiAimVisionAnalyzer(context) { _, _ ->
-            teamSteerCount++
-        }
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzerTeam.processBitmap(teamBmp)
-        teamBmp.recycle()
-
-        assertEquals(0, teamSteerCount)
-        assertTrue((com.example.vision.AiVisionTerminalBus.activeTarget.value?.teammatesSkipped ?: 0) >= 1)
-
-        // 3. Target far OUTSIDE FOV circle (x=30..50, y=20..50) -> MUST NOT steer
-        val farBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        farBmp.eraseColor(android.graphics.Color.BLACK)
-        fillRect(farBmp, 30, 20, 50, 50, personColor)
-
-        var farSteerCount = 0
-        val analyzerFar = com.example.vision.AiAimVisionAnalyzer(context) { _, _ ->
-            farSteerCount++
-        }
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzerFar.processBitmap(farBmp)
-        farBmp.recycle()
-
-        assertEquals(0, farSteerCount)
-        assertFalse(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isTracking == true)
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
-    }
-
-    @Test
     fun `virtual mouse state and pass through aim delta coalescing hook work cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         com.example.input.InputBridge.setVirtualMouseActive(true)
@@ -585,120 +462,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `ai vision tracks humanoid silhouette in multi-tone scene with bright wall dark gun and white reticle`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        ControlLayoutManager.setAiAimEnabled(context, true)
-        ControlLayoutManager.setAiAimStrength(context, 5.0f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 120f)
-        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
-        com.example.vision.AiVisionTerminalBus.clearLogs()
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
-
-        val w = 320
-        val h = 180
-        val scene = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        for (y in 0 until h) {
-            val rowColor = when {
-                y < 65 -> android.graphics.Color.rgb(185, 185, 185) // Bright overhead wall
-                y < 126 -> android.graphics.Color.rgb(118, 118, 118) // Mid corridor lane
-                else -> android.graphics.Color.rgb(22, 22, 22) // Dark player gun/optic on bottom
-            }
-            for (x in 0 until w) {
-                scene.setPixel(x, y, rowColor)
-            }
-        }
-        // Draw centered pure-white reticle at (160, 90)
-        for (d in -5..5) {
-            scene.setPixel(160 + d, 90, android.graphics.Color.WHITE)
-            scene.setPixel(160, 90 + d, android.graphics.Color.WHITE)
-        }
-        // Draw humanoid target dummy right of center inside FOV at x=182..196, y=68..112
-        for (y in 68 until 112) {
-            for (x in 182 until 196) {
-                scene.setPixel(x, y, android.graphics.Color.rgb(42, 42, 42))
-            }
-        }
-
-        var steeredDx = 0f
-        var steerHits = 0
-        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
-            steeredDx += dx
-            steerHits++
-        }
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzer.processBitmap(scene)
-        scene.recycle()
-
-        assertTrue("Expected real tracking in multi-tone scene (dx=$steeredDx)", steerHits == 1 && steeredDx > 1.0f)
-        assertTrue(com.example.vision.AiVisionTerminalBus.activeTarget.value?.isTracking == true)
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
-    }
-
-    @Test
-    fun `ai vision tracks close wide player filling most of fov and picks closest target among multiple players`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        ControlLayoutManager.setAiAimEnabled(context, true)
-        ControlLayoutManager.setAiAimStrength(context, 2.5f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 120f)
-        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
-        com.example.vision.AiVisionTerminalBus.clearLogs()
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
-
-        val w = 320
-        val h = 180
-        // 1. Close/wide player spanning ~65% of FOV width inside centered corridor (center=(160,90))
-        val closeBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        closeBmp.eraseColor(android.graphics.Color.rgb(165, 165, 165))
-        // Wide dark armored soldier offset slightly right (+28px) covering x=130..246, y=35..145
-        for (y in 35 until 145) {
-            for (x in 130 until 246) {
-                closeBmp.setPixel(x, y, android.graphics.Color.rgb(45, 52, 42))
-            }
-        }
-
-        var closeDx = 0f
-        var closeHits = 0
-        val closeAnalyzer = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
-            closeDx += dx
-            closeHits++
-        }
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        closeAnalyzer.processBitmap(closeBmp)
-        closeBmp.recycle()
-
-        assertTrue("Expected wide close player inside FOV to be tracked (hits=$closeHits, dx=$closeDx)", closeHits == 1 && closeDx > 0.5f)
-
-        // 2. Two enemies inside 120px FOV: smaller enemy CLOSER on left (x=138..148 -> dx=-17), bigger enemy FARTHER on right (x=222..246 -> dx=+74)
-        val dualBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        dualBmp.eraseColor(android.graphics.Color.rgb(30, 30, 30))
-        // Closer enemy on LEFT
-        for (y in 76 until 104) {
-            for (x in 138 until 148) {
-                dualBmp.setPixel(x, y, android.graphics.Color.rgb(215, 215, 215))
-            }
-        }
-        // Farther larger enemy on RIGHT
-        for (y in 52 until 128) {
-            for (x in 222 until 246) {
-                dualBmp.setPixel(x, y, android.graphics.Color.rgb(215, 215, 215))
-            }
-        }
-
-        var chosenDx = 0f
-        var dualHits = 0
-        val dualAnalyzer = com.example.vision.AiAimVisionAnalyzer(context) { dx, _ ->
-            chosenDx += dx
-            dualHits++
-        }
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        dualAnalyzer.processBitmap(dualBmp)
-        dualBmp.recycle()
-
-        assertTrue("Expected AI to pick CLOSER enemy on the left (hits=$dualHits, dx=$chosenDx)", dualHits == 1 && chosenDx < -0.5f)
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
-    }
-
-    @Test
     fun `virtual trackpad saved coordinates and tap-to-click preference persist cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ControlLayoutManager.setVirtualMousePadPos(context, 420, 310)
@@ -724,122 +487,11 @@ class ExampleRobolectricTest {
         assertTrue("Expected positive filtered dx on 16ms delta", second[0] > 10f && second[0] < 24f)
         assertTrue("Expected computed velocity in counts/sec", second[2] > 500f)
 
-        // Check PointerCapture state + terminal log emission
-        com.example.vision.AiVisionTerminalBus.clearLogs()
+        // Check PointerCapture state toggles cleanly
         com.example.input.InputBridge.injectPointerCapture(true)
         assertTrue(com.example.input.InputBridge.isPointerCaptureActive)
-        assertTrue(
-            "Expected POINTER-CAPTURE log entry on status change",
-            com.example.vision.AiVisionTerminalBus.terminalLogs.value.any { it.contains("POINTER-CAPTURE") }
-        )
         com.example.input.InputBridge.injectPointerCapture(false)
         assertFalse(com.example.input.InputBridge.isPointerCaptureActive)
-    }
-
-    @Test
-    fun `mlkit object detection proximity selection picks closest object inside fov circle`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { _, _ -> }
-
-        val closerObj = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(136, 72, 152, 110),
-            1,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.91f, 0))
-        )
-        val fartherObj = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(210, 62, 236, 122),
-            2,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.95f, 0))
-        )
-        val outsideFovObj = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(10, 10, 32, 48),
-            3,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.99f, 0))
-        )
-
-        val selected = analyzer.selectClosestObjectsInFov(
-            objects = listOf(outsideFovObj, fartherObj, closerObj),
-            cropLeft = 0,
-            cropTop = 0,
-            cropW = 320,
-            cropH = 180,
-            mapScaleX = 1.0f,
-            mapScaleY = 1.0f,
-            centerX = 160f,
-            centerY = 90f,
-            fovRadiusScaled = 90f,
-            sourceWidth = 320,
-            sourceHeight = 180,
-            teamFilterEnabled = false
-        )
-
-        assertEquals("Outside-FOV object must be excluded", 2, selected.size)
-        assertEquals("Closest object inside FOV must be ranked first", 144f, selected.first().x, 1.0f)
-        assertTrue(selected[0].distToCrosshair < selected[1].distToCrosshair)
-    }
-
-    @Test
-    fun `max target distance filter excludes distant objects based on bounding height and depth`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { _, _ -> }
-
-        // Close object (large bounding box height = 40px) -> distance ~10m
-        val closeObj = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(140, 70, 160, 110),
-            1,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.90f, 0))
-        )
-        // Far object (tiny bounding box height = 8px) -> distance > 80m
-        val farObj = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(155, 86, 165, 94),
-            2,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Person", 0.90f, 0))
-        )
-
-        val selectedStrict = analyzer.selectClosestObjectsInFov(
-            objects = listOf(closeObj, farObj),
-            cropLeft = 0,
-            cropTop = 0,
-            cropW = 320,
-            cropH = 180,
-            mapScaleX = 1.0f,
-            mapScaleY = 1.0f,
-            centerX = 160f,
-            centerY = 90f,
-            fovRadiusScaled = 80f,
-            sourceWidth = 320,
-            sourceHeight = 180,
-            teamFilterEnabled = false,
-            maxTargetDistanceMeters = 30 // Exclude farObj
-        )
-
-        assertEquals("Far object exceeding 30m distance threshold must be excluded", 1, selectedStrict.size)
-        assertEquals(150f, selectedStrict.first().x, 1.0f)
-    }
-
-    @Test
-    fun `screen calibration settings round trip scale and offset correctly`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        assertFalse(ControlLayoutManager.isScreenCalibrated(context))
-        assertEquals(1.0f, ControlLayoutManager.getCalibrationScaleX(context), 0.01f)
-        assertEquals(0.0f, ControlLayoutManager.getCalibrationOffsetX(context), 0.01f)
-
-        ControlLayoutManager.saveScreenCalibration(
-            context,
-            scaleX = 1.25f,
-            scaleY = 1.15f,
-            offX = 14f,
-            offY = -8f
-        )
-        assertTrue(ControlLayoutManager.isScreenCalibrated(context))
-        assertEquals(1.25f, ControlLayoutManager.getCalibrationScaleX(context), 0.01f)
-        assertEquals(1.15f, ControlLayoutManager.getCalibrationScaleY(context), 0.01f)
-        assertEquals(14f, ControlLayoutManager.getCalibrationOffsetX(context), 0.01f)
-        assertEquals(-8f, ControlLayoutManager.getCalibrationOffsetY(context), 0.01f)
-
-        ControlLayoutManager.resetScreenCalibration(context)
-        assertFalse(ControlLayoutManager.isScreenCalibrated(context))
-        assertEquals(1.0f, ControlLayoutManager.getCalibrationScaleX(context), 0.01f)
     }
 
     @Test
@@ -854,18 +506,6 @@ class ExampleRobolectricTest {
         service.setSmoothingFactor(10.0f)
         val smoothStep = service.computeNanoTimeVelocityStep(10f, 0f, 1_000_000_000L)
         assertEquals(10f, smoothStep[0], 0.01f)
-    }
-
-    @Test
-    fun `screen assist service computeTargetCaptureSize switches cleanly between portrait and landscape`() {
-        val portrait = com.example.vision.ScreenAssistService.computeTargetCaptureSize(1080, 2400)
-        assertEquals(432, portrait.first)
-        assertEquals(960, portrait.second)
-
-        val landscape = com.example.vision.ScreenAssistService.computeTargetCaptureSize(2400, 1080)
-        assertEquals(960, landscape.first)
-        assertEquals(432, landscape.second)
-        assertTrue(landscape.first > landscape.second)
     }
 
     @Test
@@ -987,80 +627,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `ai vision produces zero phantom mouse steering on empty background hud lines green lock dot and non-human objects`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        ControlLayoutManager.setAiAimEnabled(context, true)
-        ControlLayoutManager.setAiAimStrength(context, 5.0f)
-        ControlLayoutManager.setAiFovRadiusPx(context, 120f)
-        ControlLayoutManager.setAiTeamFilterEnabled(context, true)
-        com.example.vision.AiVisionTerminalBus.clearLogs()
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(true)
-
-        val w = 320
-        val h = 180
-        val emptyScene = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                // Subtle natural sky/wall shading + thin 2px menu border
-                val base = if (y < 90) 110 + (x % 8) else 98 + (x % 6)
-                emptyScene.setPixel(x, y, android.graphics.Color.rgb(base, base, base))
-            }
-        }
-        // Thin 2px HUD outline inside FOV + #69F0AE self-overlay lock dot (should both be ignored!)
-        for (x in 135..185) {
-            emptyScene.setPixel(x, 70, android.graphics.Color.rgb(185, 185, 185))
-            emptyScene.setPixel(x, 110, android.graphics.Color.rgb(185, 185, 185))
-        }
-        for (dy in -4..4) {
-            for (dx in -4..4) {
-                emptyScene.setPixel(175 + dx, 84 + dy, android.graphics.Color.rgb(105, 240, 174))
-            }
-        }
-
-        var phantomHits = 0
-        val analyzer = com.example.vision.AiAimVisionAnalyzer(context) { _, _ ->
-            phantomHits++
-        }
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzer.processBitmap(emptyScene)
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
-        analyzer.processBitmap(emptyScene)
-        emptyScene.recycle()
-
-        assertEquals("Empty scene with HUD outlines and green overlay must not steer cursor", 0, phantomHits)
-        assertFalse(com.example.vision.AiVisionTerminalBus.isTracking.value)
-
-        // Ensure non-human ML Kit categories like "Home good" and "Place" are rejected inside FOV
-        val homeProp = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(145, 70, 175, 110),
-            10,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Home good", 0.92f, 0))
-        )
-        val plantProp = com.google.mlkit.vision.objects.DetectedObject(
-            android.graphics.Rect(140, 75, 165, 105),
-            11,
-            listOf(com.google.mlkit.vision.objects.DetectedObject.Label("Plant", 0.88f, 0))
-        )
-        val filtered = analyzer.selectClosestObjectsInFov(
-            objects = listOf(homeProp, plantProp),
-            cropLeft = 0,
-            cropTop = 0,
-            cropW = 320,
-            cropH = 180,
-            mapScaleX = 1.0f,
-            mapScaleY = 1.0f,
-            centerX = 160f,
-            centerY = 90f,
-            fovRadiusScaled = 90f,
-            sourceWidth = 320,
-            sourceHeight = 180,
-            teamFilterEnabled = false
-        )
-        assertTrue("Non-human scenery categories must be ignored", filtered.isEmpty())
-        com.example.vision.AiVisionTerminalBus.setScreenVisionActive(false)
-    }
-
-    @Test
     fun `rpad view streams right stick deltas on play mode swipe without toggle and resets on lift`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ControlLayoutManager.setRPadSensitivity(context, 1.0f)
@@ -1121,41 +687,57 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `pro controller and gamepad anti recoil preferences persist and clamp properly`() {
+    fun `anti recoil mode toggles and gamepad multiplier persist and clamp properly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
+        ControlLayoutManager.setRecoilEnabled(context, true)
+        assertTrue(ControlLayoutManager.isRecoilEnabled(context))
+        ControlLayoutManager.setRecoilEnabled(context, false)
+        assertFalse(ControlLayoutManager.isRecoilEnabled(context))
+
+        ControlLayoutManager.setRecoilMouseEnabled(context, false)
+        assertFalse(ControlLayoutManager.isRecoilMouseEnabled(context))
+        ControlLayoutManager.setRecoilMouseEnabled(context, true)
+        assertTrue(ControlLayoutManager.isRecoilMouseEnabled(context))
+
+        ControlLayoutManager.setRecoilGamepadEnabled(context, false)
+        assertFalse(ControlLayoutManager.isRecoilGamepadEnabled(context))
+        ControlLayoutManager.setRecoilGamepadEnabled(context, true)
+        assertTrue(ControlLayoutManager.isRecoilGamepadEnabled(context))
+
+        ControlLayoutManager.setGpRecoilMult(context, 0.05f)
+        assertEquals(0.2f, ControlLayoutManager.getGpRecoilMult(context), 0.01f)
         ControlLayoutManager.setGpRecoilMult(context, 1.5f)
         assertEquals(1.5f, ControlLayoutManager.getGpRecoilMult(context), 0.01f)
+        ControlLayoutManager.setGpRecoilMult(context, 5.0f)
+        assertEquals(2.0f, ControlLayoutManager.getGpRecoilMult(context), 0.01f)
+    }
 
-        ControlLayoutManager.setGpAntiDeadzone(context, 0.12f)
-        assertEquals(0.12f, ControlLayoutManager.getGpAntiDeadzone(context), 0.01f)
+    @Test
+    fun `shizuku input service gamepad anti recoil applies without stick movement avoids accumulation and honors thumb override`() {
+        val svc = com.example.input.ShizukuInputService()
 
-        ControlLayoutManager.setGpResponseCurve(context, 2)
-        assertEquals(2, ControlLayoutManager.getGpResponseCurve(context))
+        // 1. Applies cleanly even when right stick is completely idle (rawGpRx == 0, rawGpRy == 0)
+        svc.setGamepadRecoilOffset(200, 4500)
+        assertEquals(0, svc.rawGpRx)
+        assertEquals(0, svc.rawGpRy)
+        assertEquals(200, svc.curGpRx)
+        assertEquals(4500, svc.curGpRy)
 
-        ControlLayoutManager.setGpHairTriggerEnabled(context, true)
-        assertTrue(ControlLayoutManager.isGpHairTriggerEnabled(context))
+        // 2. Updating Left Stick while Right Stick uses Int.MIN_VALUE must NOT snowball curGpRy
+        svc.injectGamepadSticks(16000, -16000, Int.MIN_VALUE, Int.MIN_VALUE)
+        assertEquals(200, svc.curGpRx)
+        assertEquals(4500, svc.curGpRy)
 
-        ControlLayoutManager.setGpTurboRtEnabled(context, true)
-        assertTrue(ControlLayoutManager.isGpTurboRtEnabled(context))
+        // 3. Smart Thumb Override: pulling Right Stick downward (> 2000) reduces recoil instead of double-dipping
+        svc.injectGamepadSticks(0, 0, 0, 3000)
+        assertEquals(3000, svc.rawGpRy)
+        assertEquals(4500, svc.curGpRy) // raw 3000 + effectiveRecoil (4500 - 3000) = 4500
 
-        ControlLayoutManager.setGpTurboCps(context, 12)
-        assertEquals(12, ControlLayoutManager.getGpTurboCps(context))
-
-        ControlLayoutManager.setGpAdsMicroStrafeEnabled(context, true)
-        assertTrue(ControlLayoutManager.isGpAdsMicroStrafeEnabled(context))
-
-        ControlLayoutManager.setGpCombatFireMode(context, 1)
-        assertEquals(1, ControlLayoutManager.getGpCombatFireMode(context))
-
-        ControlLayoutManager.setGpDualStageWalkEnabled(context, true)
-        assertTrue(ControlLayoutManager.isGpDualStageWalkEnabled(context))
-
-        ControlLayoutManager.setGpButtonLayout(context, 1)
-        assertEquals(1, ControlLayoutManager.getGpButtonLayout(context))
-
-        ControlLayoutManager.setGpRumbleFeedbackEnabled(context, false)
-        assertFalse(ControlLayoutManager.isGpRumbleFeedbackEnabled(context))
+        // 4. Zeroing recoil restores stick output cleanly to raw thumb position
+        svc.setGamepadRecoilOffset(0, 0)
+        assertEquals(0, svc.curGpRx)
+        assertEquals(3000, svc.curGpRy)
     }
 
     @Test

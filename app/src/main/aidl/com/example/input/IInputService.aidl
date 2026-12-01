@@ -19,5 +19,6 @@ interface IInputService {
     void injectGamepadSticks(int lx, int ly, int rx, int ry) = 16;
     void injectGamepadHat(int hatX, int hatY) = 17;
     void resetGamepad() = 18;
+    void setGamepadRecoilOffset(int rxOffset, int ryOffset) = 19;
     void destroy() = 16777114;
 }

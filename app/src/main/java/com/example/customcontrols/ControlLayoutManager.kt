@@ -63,19 +63,6 @@ object ControlLayoutManager {
     private const val KEY_RECOIL_ADS_ONLY = "recoil_ads_only"
     private const val KEY_SAVED_MACROS_JSON = "saved_macros_json"
     private const val KEY_GAME_LINKS_JSON = "game_links_json"
-    private const val KEY_AI_AIM_ENABLED = "ai_aim_assist_enabled"
-    private const val KEY_AI_AIM_STRENGTH = "ai_aim_assist_strength"
-    private const val KEY_AI_TEAM_FILTER = "ai_aim_team_filter_enabled"
-    private const val KEY_AI_FOV_RADIUS_PX = "ai_fov_radius_px"
-    private const val KEY_AI_FOV_CIRCLE_VISIBLE = "ai_fov_circle_visible"
-    private const val KEY_AI_FOV_OPACITY = "ai_fov_opacity"
-    private const val KEY_AI_MAX_DISTANCE_M = "ai_max_target_distance_m"
-    private const val KEY_AI_SMOOTHING_FACTOR = "ai_aim_smoothing_factor"
-    private const val KEY_CALIBRATION_SCALE_X = "screen_calibration_scale_x"
-    private const val KEY_CALIBRATION_SCALE_Y = "screen_calibration_scale_y"
-    private const val KEY_CALIBRATION_OFFSET_X = "screen_calibration_offset_x"
-    private const val KEY_CALIBRATION_OFFSET_Y = "screen_calibration_offset_y"
-    private const val KEY_SCREEN_CALIBRATED = "screen_is_calibrated"
     private const val KEY_VIRTUAL_MOUSE_PAD_ENABLED = "virtual_mouse_pad_enabled"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_X = "virtual_mouse_pad_sens_x"
     private const val KEY_VIRTUAL_MOUSE_PAD_SENS_Y = "virtual_mouse_pad_sens_y"
@@ -91,16 +78,6 @@ object ControlLayoutManager {
     private const val KEY_RPAD_W_DP = "r_pad_w_dp"
     private const val KEY_RPAD_H_DP = "r_pad_h_dp"
     private const val KEY_GP_RECOIL_MULT = "gp_recoil_multiplier"
-    private const val KEY_GP_ANTI_DEADZONE = "gp_anti_deadzone"
-    private const val KEY_GP_RESPONSE_CURVE = "gp_response_curve"
-    private const val KEY_GP_HAIR_TRIGGER = "gp_hair_trigger_enabled"
-    private const val KEY_GP_TURBO_RT = "gp_turbo_rt_enabled"
-    private const val KEY_GP_TURBO_CPS = "gp_turbo_cps"
-    private const val KEY_GP_ADS_MICRO_STRAFE = "gp_ads_micro_strafe_enabled"
-    private const val KEY_GP_COMBAT_FIRE_MODE = "gp_combat_fire_mode"
-    private const val KEY_GP_DUAL_STAGE_WALK = "gp_dual_stage_walk_enabled"
-    private const val KEY_GP_BUTTON_LAYOUT = "gp_button_layout"
-    private const val KEY_GP_RUMBLE_FEEDBACK = "gp_rumble_feedback_enabled"
     private const val DIR_CONTROLMAP = "controlmap"
     private const val DIR_ICONS = "control_icons"
 
@@ -774,56 +751,6 @@ object ControlLayoutManager {
     fun setGpRecoilMult(context: Context, v: Float) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putFloat(KEY_GP_RECOIL_MULT, v.coerceIn(0.2f, 2.0f)).apply()
 
-    fun getGpAntiDeadzone(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat(KEY_GP_ANTI_DEADZONE, 0.05f).coerceIn(0.0f, 0.25f)
-    fun setGpAntiDeadzone(context: Context, v: Float) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putFloat(KEY_GP_ANTI_DEADZONE, v.coerceIn(0.0f, 0.25f)).apply()
-
-    fun getGpResponseCurve(context: Context): Int =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_RESPONSE_CURVE, 0).coerceIn(0, 2)
-    fun setGpResponseCurve(context: Context, v: Int) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_RESPONSE_CURVE, v.coerceIn(0, 2)).apply()
-
-    fun isGpHairTriggerEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_HAIR_TRIGGER, false)
-    fun setGpHairTriggerEnabled(context: Context, v: Boolean) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_HAIR_TRIGGER, v).apply()
-
-    fun isGpTurboRtEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_TURBO_RT, false)
-    fun setGpTurboRtEnabled(context: Context, v: Boolean) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_TURBO_RT, v).apply()
-
-    fun getGpTurboCps(context: Context): Int =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_TURBO_CPS, 10).coerceIn(4, 15)
-    fun setGpTurboCps(context: Context, v: Int) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_TURBO_CPS, v.coerceIn(4, 15)).apply()
-
-    fun isGpAdsMicroStrafeEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_ADS_MICRO_STRAFE, false)
-    fun setGpAdsMicroStrafeEnabled(context: Context, v: Boolean) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_ADS_MICRO_STRAFE, v).apply()
-
-    fun getGpCombatFireMode(context: Context): Int =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_COMBAT_FIRE_MODE, 0).coerceIn(0, 2)
-    fun setGpCombatFireMode(context: Context, v: Int) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_COMBAT_FIRE_MODE, v.coerceIn(0, 2)).apply()
-
-    fun isGpDualStageWalkEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_DUAL_STAGE_WALK, false)
-    fun setGpDualStageWalkEnabled(context: Context, v: Boolean) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_DUAL_STAGE_WALK, v).apply()
-
-    fun getGpButtonLayout(context: Context): Int =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_GP_BUTTON_LAYOUT, 0).coerceIn(0, 2)
-    fun setGpButtonLayout(context: Context, v: Int) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_GP_BUTTON_LAYOUT, v.coerceIn(0, 2)).apply()
-
-    fun isGpRumbleFeedbackEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_GP_RUMBLE_FEEDBACK, true)
-    fun setGpRumbleFeedbackEnabled(context: Context, v: Boolean) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_GP_RUMBLE_FEEDBACK, v).apply()
-
     fun getRealScreenWidth(context: Context): Int {
         return try {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -1106,167 +1033,36 @@ object ControlLayoutManager {
             .apply()
     }
 
-    /**
-     * Aim Assist ON/OFF toggle (requires Screen Projection service granted & active).
-     */
-    fun isAiAimEnabled(context: Context): Boolean =
+    fun isRecoilEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AI_AIM_ENABLED, false)
+            .getBoolean("pref_recoil_master_enabled", true)
 
-    fun setAiAimEnabled(context: Context, enabled: Boolean) {
+    fun setRecoilEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_AI_AIM_ENABLED, enabled)
+            .putBoolean("pref_recoil_master_enabled", enabled)
             .apply()
     }
 
-    /**
-     * AI Vision Aim Assist Strength: Low = 0.5f, Med = 1.0f, High = 5.0f (max 5.0f).
-     */
-    fun getAiAimStrength(context: Context): Float {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_AI_AIM_STRENGTH, 1.0f)
-        return if (raw < 0.45f) 1.0f else raw.coerceIn(0.5f, 5.0f)
-    }
+    fun isRecoilMouseEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("pref_recoil_mouse_enabled", true)
 
-    fun setAiAimStrength(context: Context, strength: Float) {
-        val clean = strength.coerceIn(0.5f, 5.0f)
+    fun setRecoilMouseEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putFloat(KEY_AI_AIM_STRENGTH, clean)
+            .putBoolean("pref_recoil_mouse_enabled", enabled)
             .apply()
     }
 
-    fun getAiFovRadiusPx(context: Context): Float =
+    fun isRecoilGamepadEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_AI_FOV_RADIUS_PX, 120f)
-            .coerceIn(1f, 250f)
+            .getBoolean("pref_recoil_gamepad_enabled", true)
 
-    fun setAiFovRadiusPx(context: Context, radius: Float) {
+    fun setRecoilGamepadEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putFloat(KEY_AI_FOV_RADIUS_PX, radius.coerceIn(1f, 250f))
-            .apply()
-    }
-
-    fun isAiFovCircleVisible(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AI_FOV_CIRCLE_VISIBLE, true)
-
-    fun setAiFovCircleVisible(context: Context, visible: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_AI_FOV_CIRCLE_VISIBLE, visible)
-            .apply()
-    }
-
-    /**
-     * FOV Circle Opacity: 0.0f = no opacity (100% visible), 1.0f = completely invisible.
-     */
-    fun getAiFovOpacity(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_AI_FOV_OPACITY, 0.0f)
-            .coerceIn(0.0f, 1.0f)
-
-    fun setAiFovOpacity(context: Context, opacity: Float) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(KEY_AI_FOV_OPACITY, opacity.coerceIn(0.0f, 1.0f))
-            .apply()
-    }
-
-    fun isAiTeamFilterEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AI_TEAM_FILTER, true)
-
-    fun setAiTeamFilterEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_AI_TEAM_FILTER, enabled)
-            .apply()
-    }
-
-    /**
-     * Maximum target distance in meters (10m–150m) based on apparent MLKit/CV depth and bounding height.
-     * Enemies beyond this distance or occluded behind cover are skipped.
-     */
-    fun getAiMaxTargetDistance(context: Context): Int =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_AI_MAX_DISTANCE_M, 60)
-            .coerceIn(10, 150)
-
-    fun setAiMaxTargetDistance(context: Context, meters: Int) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(KEY_AI_MAX_DISTANCE_M, meters.coerceIn(10, 150))
-            .apply()
-    }
-
-    /**
-     * Aim smoothing factor (interpolation speed) from 1.0 (Snap-to-Target) to 10.0 (Max Anti-Jitter).
-     * Controls exponential filter responsiveness in ShizukuInputService and AiAimVisionEngine.
-     */
-    fun getAiSmoothingFactor(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_AI_SMOOTHING_FACTOR, 5.0f)
-            .coerceIn(1.0f, 10.0f)
-
-    fun setAiSmoothingFactor(context: Context, factor: Float) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(KEY_AI_SMOOTHING_FACTOR, factor.coerceIn(1.0f, 10.0f))
-            .apply()
-    }
-
-    fun isScreenCalibrated(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SCREEN_CALIBRATED, false)
-
-    fun getCalibrationScaleX(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_CALIBRATION_SCALE_X, 1.0f)
-            .coerceIn(0.5f, 2.0f)
-
-    fun getCalibrationScaleY(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_CALIBRATION_SCALE_Y, 1.0f)
-            .coerceIn(0.5f, 2.0f)
-
-    fun getCalibrationOffsetX(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_CALIBRATION_OFFSET_X, 0.0f)
-            .coerceIn(-200f, 200f)
-
-    fun getCalibrationOffsetY(context: Context): Float =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_CALIBRATION_OFFSET_Y, 0.0f)
-            .coerceIn(-200f, 200f)
-
-    fun saveScreenCalibration(
-        context: Context,
-        scaleX: Float,
-        scaleY: Float,
-        offX: Float,
-        offY: Float
-    ) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(KEY_CALIBRATION_SCALE_X, scaleX.coerceIn(0.5f, 2.0f))
-            .putFloat(KEY_CALIBRATION_SCALE_Y, scaleY.coerceIn(0.5f, 2.0f))
-            .putFloat(KEY_CALIBRATION_OFFSET_X, offX.coerceIn(-200f, 200f))
-            .putFloat(KEY_CALIBRATION_OFFSET_Y, offY.coerceIn(-200f, 200f))
-            .putBoolean(KEY_SCREEN_CALIBRATED, true)
-            .apply()
-    }
-
-    fun resetScreenCalibration(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(KEY_CALIBRATION_SCALE_X, 1.0f)
-            .putFloat(KEY_CALIBRATION_SCALE_Y, 1.0f)
-            .putFloat(KEY_CALIBRATION_OFFSET_X, 0.0f)
-            .putFloat(KEY_CALIBRATION_OFFSET_Y, 0.0f)
-            .putBoolean(KEY_SCREEN_CALIBRATED, false)
+            .putBoolean("pref_recoil_gamepad_enabled", enabled)
             .apply()
     }
 

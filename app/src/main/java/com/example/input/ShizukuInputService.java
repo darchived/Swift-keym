@@ -1,15 +1,9 @@
 package com.example.input;
 
-import android.content.Context;
-import android.os.Build;
 import android.os.SystemClock;
-import android.os.Vibrator;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-
-import com.example.SwiftKeyMApp;
-import com.example.customcontrols.ControlLayoutManager;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,6 +38,12 @@ public class ShizukuInputService extends IInputService.Stub {
     private final Object mouseLock = new Object();
     private final Object gamepadLock = new Object();
     private final Set<Integer> activeGamepadButtons = Collections.synchronizedSet(new HashSet<>());
+    private volatile int rawGpLx = 0;
+    private volatile int rawGpLy = 0;
+    private volatile int rawGpRx = 0;
+    private volatile int rawGpRy = 0;
+    private volatile int recoilOffsetRx = 0;
+    private volatile int recoilOffsetRy = 0;
     private volatile int curGpLx = 0;
     private volatile int curGpLy = 0;
     private volatile int curGpRx = 0;
@@ -280,209 +280,64 @@ public class ShizukuInputService extends IInputService.Stub {
         }
     }
 
-    private int remapGamepadButton(int linuxBtnCode) {
-        Context ctx = null;
-        try {
-            ctx = SwiftKeyMApp.getInstance();
-        } catch (Throwable ignored) {}
-        int layout = ctx != null ? ControlLayoutManager.INSTANCE.getGpButtonLayout(ctx) : 0;
-        if (layout == 1) {
-            // Tactical: swaps B (BTN_EAST) and Right Stick Click (BTN_THUMBR)
-            if (linuxBtnCode == UinputBridge.BTN_EAST) return UinputBridge.BTN_THUMBR;
-            if (linuxBtnCode == UinputBridge.BTN_THUMBR) return UinputBridge.BTN_EAST;
-        } else if (layout == 2) {
-            // Bumper Jumper: swaps LB (BTN_TL) and A (BTN_SOUTH)
-            if (linuxBtnCode == UinputBridge.BTN_TL) return UinputBridge.BTN_SOUTH;
-            if (linuxBtnCode == UinputBridge.BTN_SOUTH) return UinputBridge.BTN_TL;
-        }
-        return linuxBtnCode;
+    private static int clampStick(int v) {
+        return Math.max(-32768, Math.min(32767, v));
     }
 
-    private int processTriggerAxis(int axisCode, int value) {
-        Context ctx = null;
-        try {
-            ctx = SwiftKeyMApp.getInstance();
-        } catch (Throwable ignored) {}
-        boolean hairTrigger = ctx != null && ControlLayoutManager.INSTANCE.isGpHairTriggerEnabled(ctx);
-        if (hairTrigger && (axisCode == UinputBridge.ABS_Z || axisCode == UinputBridge.ABS_RZ)) {
-            if (value > 25) return 255;
+    private void applyGamepadSticksLocked(int fd) {
+        int effectiveRecoilY = recoilOffsetRy;
+        // Smart thumb override: if user is manually pulling down, subtract manual drag so recoil doesn't double-dip
+        if (rawGpRy > 2000 && effectiveRecoilY > 0) {
+            effectiveRecoilY = Math.max(0, effectiveRecoilY - rawGpRy);
         }
-        return value;
-    }
-
-    private long firingStartTimeMs = 0L;
-    private boolean isFiringActive = false;
-    private long lastMicroStrafeMs = 0L;
-    private int microStrafeOffset = 0;
-
-    private int[] processGamepadSticksAndRecoil(int lx, int ly, int rx, int ry) {
-        Context ctx = null;
-        try {
-            ctx = SwiftKeyMApp.getInstance();
-        } catch (Throwable ignored) {}
-
-        float antiDz = ctx != null ? ControlLayoutManager.INSTANCE.getGpAntiDeadzone(ctx) : 0.05f;
-        int responseCurve = ctx != null ? ControlLayoutManager.INSTANCE.getGpResponseCurve(ctx) : 0;
-        boolean dualStageWalk = ctx != null && ControlLayoutManager.INSTANCE.isGpDualStageWalkEnabled(ctx);
-
-        int processedLx = applyStickCurve(lx, antiDz, responseCurve, dualStageWalk);
-        int processedLy = applyStickCurve(ly, antiDz, responseCurve, false);
-
-        if (dualStageWalk) {
-            double mag = Math.hypot(lx, ly) / 32768.0;
-            if (mag >= 0.85) {
-                synchronized (gamepadLock) {
-                    if (uinputGamepadFd >= 0) {
-                        UinputBridge.injectGamepadButton(uinputGamepadFd, UinputBridge.BTN_THUMBL, true);
-                    }
-                }
-            }
+        curGpLx = rawGpLx;
+        curGpLy = rawGpLy;
+        curGpRx = clampStick(rawGpRx + recoilOffsetRx);
+        curGpRy = clampStick(rawGpRy + effectiveRecoilY);
+        if (fd >= 0) {
+            UinputBridge.injectGamepadSticks(fd, curGpLx, curGpLy, curGpRx, curGpRy);
         }
-
-        if (ctx != null && ControlLayoutManager.INSTANCE.isGpAdsMicroStrafeEnabled(ctx)) {
-            boolean isAds = curGpLt > 100;
-            boolean lStickIdle = Math.hypot(lx, ly) < 3000;
-            if (isAds && lStickIdle) {
-                long now = SystemClock.uptimeMillis();
-                if (now - lastMicroStrafeMs >= 220L) {
-                    lastMicroStrafeMs = now;
-                    microStrafeOffset = (microStrafeOffset == 0) ? 4900 : (microStrafeOffset == 4900 ? -4900 : 0);
-                }
-                processedLx += microStrafeOffset;
-            } else {
-                microStrafeOffset = 0;
-            }
-        }
-
-        int processedRx = applyStickCurve(rx, antiDz, responseCurve, false);
-        int processedRy = applyStickCurve(ry, antiDz, responseCurve, false);
-
-        boolean isRtHeld = curGpRt > 100 || activeGamepadButtons.contains(UinputBridge.BTN_TR2);
-        boolean isMb1Held = (mouseButtonState & MotionEvent.BUTTON_PRIMARY) != 0;
-        boolean firing = isRtHeld || isMb1Held;
-
-        if (ctx != null) {
-            boolean adsOnly = ControlLayoutManager.INSTANCE.isRecoilAdsOnly(ctx);
-            boolean isAds = curGpLt > 100;
-            boolean recoilActive = firing && (!adsOnly || isAds);
-
-            if (recoilActive) {
-                if (!isFiringActive) {
-                    isFiringActive = true;
-                    firingStartTimeMs = SystemClock.uptimeMillis();
-                }
-                long elapsed = SystemClock.uptimeMillis() - firingStartTimeMs;
-                int activeSlot = ControlLayoutManager.INSTANCE.getActiveRecoilSlot(ctx);
-                float earlyY = ControlLayoutManager.INSTANCE.getRecoilEarlyY(ctx, activeSlot);
-                float midY = ControlLayoutManager.INSTANCE.getRecoilMidY(ctx, activeSlot);
-                float lateY = ControlLayoutManager.INSTANCE.getRecoilLateY(ctx, activeSlot);
-                float driftX = ControlLayoutManager.INSTANCE.getRecoilDriftX(ctx, activeSlot);
-                float mult = ControlLayoutManager.INSTANCE.getGpRecoilMult(ctx);
-                float kickBoost = ControlLayoutManager.INSTANCE.getAimInitialKickBoost(ctx);
-
-                float currentYFactor = elapsed < 350L ? earlyY * (1.0f + kickBoost) : (elapsed < 1200L ? midY : lateY);
-                int recoilStickY = Math.round(currentYFactor * 4500f * mult);
-                int recoilStickX = Math.round(driftX * 4500f * mult);
-
-                if (ry > 2000) {
-                    recoilStickY = Math.max(0, recoilStickY - ry);
-                }
-
-                processedRx = Math.max(-32768, Math.min(32767, processedRx + recoilStickX));
-                processedRy = Math.max(-32768, Math.min(32767, processedRy + recoilStickY));
-            } else {
-                isFiringActive = false;
-                firingStartTimeMs = 0L;
-                if (rx == 0 && ry == 0) {
-                    processedRx = 0;
-                    processedRy = 0;
-                }
-            }
-        }
-
-        return new int[]{processedLx, processedLy, processedRx, processedRy};
-    }
-
-    private int applyStickCurve(int rawVal, float deadzone, int curveType, boolean dualStageWalk) {
-        if (rawVal == 0) return 0;
-        double sign = rawVal < 0 ? -1.0 : 1.0;
-        double mag = Math.abs(rawVal) / 32768.0;
-
-        if (mag < deadzone) {
-            return 0;
-        }
-
-        double rescaled = (mag - deadzone) / (1.0 - deadzone);
-        rescaled = Math.max(0.0, Math.min(1.0, rescaled));
-
-        double curved = rescaled;
-        if (curveType == 0) {
-            curved = rescaled * (0.30 + 0.70 * rescaled * rescaled);
-        } else if (curveType == 1) {
-            curved = rescaled;
-        } else if (curveType == 2) {
-            curved = Math.pow(rescaled, 1.5);
-        }
-
-        if (dualStageWalk) {
-            if (curved <= 0.60) {
-                curved = curved * 0.833;
-            }
-        }
-
-        return (int) Math.round(sign * curved * 32767.0);
-    }
-
-    private void triggerRumbleHaptic() {
-        Context ctx = null;
-        try {
-            ctx = SwiftKeyMApp.getInstance();
-        } catch (Throwable ignored) {}
-        boolean rumbleEnabled = ctx == null || ControlLayoutManager.INSTANCE.isGpRumbleFeedbackEnabled(ctx);
-        if (!rumbleEnabled || ctx == null) return;
-        try {
-            Vibrator vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
-            if (vib != null && vib.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vib.vibrate(android.os.VibrationEffect.createOneShot(45, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
-                } else {
-                    @SuppressWarnings("deprecation")
-                    long legacyDur = 45L;
-                    vib.vibrate(legacyDur);
-                }
-            }
-        } catch (Throwable ignored) {}
     }
 
     @Override
     public void injectGamepadButton(int linuxBtnCode, boolean down) {
         if (linuxBtnCode <= 0) return;
-        int mappedBtn = remapGamepadButton(linuxBtnCode);
         synchronized (gamepadLock) {
             int fd = ensureGamepadFdLocked();
             if (fd < 0) return;
             if (down) {
-                activeGamepadButtons.add(mappedBtn);
+                activeGamepadButtons.add(linuxBtnCode);
             } else {
-                activeGamepadButtons.remove(mappedBtn);
+                activeGamepadButtons.remove(linuxBtnCode);
             }
-            UinputBridge.injectGamepadButton(fd, mappedBtn, down);
+            UinputBridge.injectGamepadButton(fd, linuxBtnCode, down);
         }
     }
 
     @Override
     public void injectGamepadAxis(int axisCode, int value) {
-        int processedVal = processTriggerAxis(axisCode, value);
         synchronized (gamepadLock) {
             int fd = ensureGamepadFdLocked();
             if (fd < 0) return;
-            if (axisCode == UinputBridge.ABS_Z) curGpLt = processedVal;
-            else if (axisCode == UinputBridge.ABS_RZ) curGpRt = processedVal;
-            else if (axisCode == UinputBridge.ABS_X) curGpLx = processedVal;
-            else if (axisCode == UinputBridge.ABS_Y) curGpLy = processedVal;
-            else if (axisCode == UinputBridge.ABS_RX) curGpRx = processedVal;
-            else if (axisCode == UinputBridge.ABS_RY) curGpRy = processedVal;
-            UinputBridge.injectGamepadAxis(fd, axisCode, processedVal);
+            if (axisCode == UinputBridge.ABS_Z) curGpLt = value;
+            else if (axisCode == UinputBridge.ABS_RZ) curGpRt = value;
+            else if (axisCode == UinputBridge.ABS_X) {
+                rawGpLx = clampStick(value);
+                curGpLx = rawGpLx;
+            } else if (axisCode == UinputBridge.ABS_Y) {
+                rawGpLy = clampStick(value);
+                curGpLy = rawGpLy;
+            } else if (axisCode == UinputBridge.ABS_RX) {
+                rawGpRx = clampStick(value);
+                curGpRx = clampStick(rawGpRx + recoilOffsetRx);
+            } else if (axisCode == UinputBridge.ABS_RY) {
+                rawGpRy = clampStick(value);
+                int effectiveRecoilY = (rawGpRy > 2000 && recoilOffsetRy > 0)
+                        ? Math.max(0, recoilOffsetRy - rawGpRy)
+                        : recoilOffsetRy;
+                curGpRy = clampStick(rawGpRy + effectiveRecoilY);
+            }
+            UinputBridge.injectGamepadAxis(fd, axisCode, value);
         }
     }
 
@@ -490,21 +345,38 @@ public class ShizukuInputService extends IInputService.Stub {
     public void injectGamepadSticks(int lx, int ly, int rx, int ry) {
         synchronized (gamepadLock) {
             int fd = ensureGamepadFdLocked();
-            if (fd < 0) return;
-            int rawLx = lx != Integer.MIN_VALUE ? Math.max(-32768, Math.min(32767, lx)) : curGpLx;
-            int rawLy = ly != Integer.MIN_VALUE ? Math.max(-32768, Math.min(32767, ly)) : curGpLy;
-            int rawRx = rx != Integer.MIN_VALUE ? Math.max(-32768, Math.min(32767, rx)) : curGpRx;
-            int rawRy = ry != Integer.MIN_VALUE ? Math.max(-32768, Math.min(32767, ry)) : curGpRy;
-
-            int[] processed = processGamepadSticksAndRecoil(rawLx, rawLy, rawRx, rawRy);
-            curGpLx = processed[0];
-            curGpLy = processed[1];
-            curGpRx = processed[2];
-            curGpRy = processed[3];
-
-            UinputBridge.injectGamepadSticks(fd, curGpLx, curGpLy, curGpRx, curGpRy);
+            if (lx != Integer.MIN_VALUE) rawGpLx = clampStick(lx);
+            if (ly != Integer.MIN_VALUE) rawGpLy = clampStick(ly);
+            if (rx != Integer.MIN_VALUE) rawGpRx = clampStick(rx);
+            if (ry != Integer.MIN_VALUE) rawGpRy = clampStick(ry);
+            applyGamepadSticksLocked(fd);
         }
     }
+
+    @Override
+    public void setGamepadRecoilOffset(int rxOffset, int ryOffset) {
+        int clampedRx = Math.max(-24000, Math.min(24000, rxOffset));
+        int clampedRy = Math.max(-24000, Math.min(24000, ryOffset));
+        synchronized (gamepadLock) {
+            boolean wasZero = (recoilOffsetRx == 0 && recoilOffsetRy == 0);
+            boolean isZero = (clampedRx == 0 && clampedRy == 0);
+            if (wasZero && isZero) {
+                return;
+            }
+            boolean changed = (clampedRx != recoilOffsetRx) || (clampedRy != recoilOffsetRy);
+            recoilOffsetRx = clampedRx;
+            recoilOffsetRy = clampedRy;
+            if (!isZero || changed) {
+                int fd = !isZero ? ensureGamepadFdLocked() : uinputGamepadFd;
+                applyGamepadSticksLocked(fd);
+            }
+        }
+    }
+
+    public int getCurGpRx() { return curGpRx; }
+    public int getCurGpRy() { return curGpRy; }
+    public int getRawGpRx() { return rawGpRx; }
+    public int getRawGpRy() { return rawGpRy; }
 
     @Override
     public void injectGamepadHat(int hatX, int hatY) {
@@ -523,6 +395,12 @@ public class ShizukuInputService extends IInputService.Stub {
             int fd = uinputGamepadFd;
             List<Integer> pressed = new ArrayList<>(activeGamepadButtons);
             activeGamepadButtons.clear();
+            rawGpLx = 0;
+            rawGpLy = 0;
+            rawGpRx = 0;
+            rawGpRy = 0;
+            recoilOffsetRx = 0;
+            recoilOffsetRy = 0;
             curGpLx = 0;
             curGpLy = 0;
             curGpRx = 0;

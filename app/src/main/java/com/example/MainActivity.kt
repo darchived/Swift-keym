@@ -112,7 +112,6 @@ import com.example.customcontrols.ShareBackupManager
 import com.example.input.InputBridge
 import com.example.input.ShizukuHelper
 import com.example.overlay.OverlayService
-import com.example.ui.AiAimAssistCard
 import com.example.ui.ChangelogDialog
 import com.example.ui.GameLauncherSection
 import com.example.ui.MacroBuilderDialog
@@ -177,6 +176,10 @@ class MainActivity : ComponentActivity() {
         var vertDampening by remember { mutableFloatStateOf(ControlLayoutManager.getAimVertDampening(context)) }
         var speedAccelEnabled by remember { mutableStateOf(ControlLayoutManager.isAimSpeedAccelEnabled(context)) }
         var speedAccelMultiplier by remember { mutableFloatStateOf(ControlLayoutManager.getAimSpeedAccelMultiplier(context)) }
+        var recoilEnabled by remember { mutableStateOf(ControlLayoutManager.isRecoilEnabled(context)) }
+        var recoilMouseEnabled by remember { mutableStateOf(ControlLayoutManager.isRecoilMouseEnabled(context)) }
+        var recoilGamepadEnabled by remember { mutableStateOf(ControlLayoutManager.isRecoilGamepadEnabled(context)) }
+        var gpRecoilMult by remember { mutableFloatStateOf(ControlLayoutManager.getGpRecoilMult(context)) }
         var activeRecoilSlot by remember { mutableIntStateOf(ControlLayoutManager.getActiveRecoilSlot(context)) }
         var recoilAdsOnly by remember { mutableStateOf(ControlLayoutManager.isRecoilAdsOnly(context)) }
         var recoilEarlyY by remember(activeRecoilSlot) { mutableFloatStateOf(ControlLayoutManager.getRecoilEarlyY(context, activeRecoilSlot)) }
@@ -1316,14 +1319,119 @@ class MainActivity : ComponentActivity() {
                             )
 
                             // 3-Stage Weapon Slot Recoil Engine
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "3-Stage Anti-Recoil (Slot G$activeRecoilSlot)",
+                                        text = "Master Anti-Recoil",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = PureWhite
+                                    )
+                                    Switch(
+                                        checked = recoilEnabled,
+                                        onCheckedChange = { next ->
+                                            recoilEnabled = next
+                                            ControlLayoutManager.setRecoilEnabled(context, next)
+                                            notifyAimProfileSync()
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = BgDarkGrey,
+                                            checkedTrackColor = PureWhite,
+                                            uncheckedThumbColor = MutedGrey,
+                                            uncheckedTrackColor = BgDarkGrey
+                                        )
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Keyboard & Mouse Recoil",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SoftWhite
+                                    )
+                                    Switch(
+                                        checked = recoilMouseEnabled,
+                                        onCheckedChange = { next ->
+                                            recoilMouseEnabled = next
+                                            ControlLayoutManager.setRecoilMouseEnabled(context, next)
+                                            notifyAimProfileSync()
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = BgDarkGrey,
+                                            checkedTrackColor = PureWhite,
+                                            uncheckedThumbColor = MutedGrey,
+                                            uncheckedTrackColor = BgDarkGrey
+                                        )
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Gamepad / Controller Recoil",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SoftWhite
+                                    )
+                                    Switch(
+                                        checked = recoilGamepadEnabled,
+                                        onCheckedChange = { next ->
+                                            recoilGamepadEnabled = next
+                                            ControlLayoutManager.setRecoilGamepadEnabled(context, next)
+                                            notifyAimProfileSync()
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = BgDarkGrey,
+                                            checkedTrackColor = PureWhite,
+                                            uncheckedThumbColor = MutedGrey,
+                                            uncheckedTrackColor = BgDarkGrey
+                                        )
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Gamepad Recoil Strength",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SoftWhite
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%.1fx", gpRecoilMult),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SoftWhite
+                                    )
+                                }
+                                Slider(
+                                    value = gpRecoilMult,
+                                    onValueChange = { next ->
+                                        gpRecoilMult = next
+                                        ControlLayoutManager.setGpRecoilMult(context, next)
+                                    },
+                                    valueRange = 0.2f..2.0f,
+                                    steps = 17,
+                                    colors = SliderDefaults.colors(thumbColor = PureWhite, activeTrackColor = PureWhite, inactiveTrackColor = BorderGrey)
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "3-Stage Profile (Slot G$activeRecoilSlot)",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = PureWhite
                                     )
@@ -1782,9 +1890,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-
-                    // AI Screen Vision Aim Assist (Macro) & Live Terminal
-                    AiAimAssistCard(onSyncOverlay = { notifyAimProfileSync() })
 
                     // Game Presets (controlmap/)
                     Card(

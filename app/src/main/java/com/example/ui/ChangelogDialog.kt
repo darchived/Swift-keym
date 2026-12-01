@@ -59,6 +59,16 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.7-new",
+        tag = "Latest Anti-Recoil Engine & Aim Assist Removed",
+        items = listOf(
+            "[ADDITIONS] Anti-Recoil Engine for Keyboard & Gamepad: Added Master Anti-Recoil ON/OFF switch, Keyboard & Mouse Recoil switch, and Gamepad / Controller Recoil switch.",
+            "[ADDITIONS] Gamepad Right-Stick Recoil Compensation (ABS_RX, ABS_RY): Virtual controller anti-recoil automatically pulls down right analog stick with 3-stage curve (Early 0–350ms, Mid 350–1200ms, Late 1200ms+), horizontal drift comp, kick boost, ADS-only trigger gating, and adjustable 0.2x–2.0x strength multiplier.",
+            "[REMOVALS] Aim Assist Area Completely Removed: Removed AI FOV circle, AI tracking terminal, AI vision processor, and all aim-assist UI cards as requested.",
+            "[FIXES] Clean Input Engine: Preserved Color.argb(1, 0, 0, 0) compositor touch capture fix and unified right-side swipe surface for seamless aiming."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.9-fixed",
         tag = "Latest Unified Swipe Surface & Compositor Fix",
         items = listOf(

@@ -41,7 +41,6 @@ import com.example.customcontrols.CustomControls
 import com.example.customcontrols.ShareBackupManager
 import com.example.customcontrols.utils.ControlUtils
 import com.example.input.LwjglGlfwKeycode
-import com.example.vision.AiVisionTerminalBus
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -73,7 +72,6 @@ class FloatingSettingsDrawerView(
         fun onExportControlMap()
         fun onStopServiceConfirmed()
         fun onDrawerVisibilityChanged(visible: Boolean)
-        fun onOpenCalibrationWizard() {}
         fun isGamepadAimEnabled(): Boolean = false
         fun onSetGamepadAimEnabled(enabled: Boolean) {}
         fun onRPadSettingsChanged() {}
@@ -94,19 +92,6 @@ class FloatingSettingsDrawerView(
     private var rootWrapper: FrameLayout? = null
     private var rootParams: WindowManager.LayoutParams? = null
     private var currentPage = Page.MAIN
-
-    private val aiTerminalHandler = Handler(Looper.getMainLooper())
-    private var aiTerminalStatusTv: TextView? = null
-    private var aiTerminalTargetTv: TextView? = null
-    private var aiTerminalLogTv: TextView? = null
-
-    private val aiTerminalPollRunnable = object : Runnable {
-        override fun run() {
-            if (!isShowing || currentPage != Page.MAIN) return
-            updateAiTerminalViews()
-            aiTerminalHandler.postDelayed(this, 350L)
-        }
-    }
 
     val isShowing: Boolean
         get() = rootWrapper?.isAttachedToWindow == true
@@ -183,10 +168,6 @@ class FloatingSettingsDrawerView(
     }
 
     fun dismiss() {
-        aiTerminalHandler.removeCallbacks(aiTerminalPollRunnable)
-        aiTerminalStatusTv = null
-        aiTerminalTargetTv = null
-        aiTerminalLogTv = null
         val wrapper = rootWrapper
         rootWrapper = null
         rootParams = null
@@ -230,10 +211,6 @@ class FloatingSettingsDrawerView(
     }
 
     private fun buildPageIntoWrapper(wrapper: FrameLayout, page: Page) {
-        aiTerminalHandler.removeCallbacks(aiTerminalPollRunnable)
-        aiTerminalStatusTv = null
-        aiTerminalTargetTv = null
-        aiTerminalLogTv = null
         wrapper.removeAllViews()
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -644,7 +621,37 @@ class FloatingSettingsDrawerView(
         }
 
         addDivider(list)
-        addSectionHeader(list, "PRO CONTROLLER & ANTI-RECOIL ENGINE")
+        addSectionHeader(list, "ANTI-RECOIL ENGINE (KEYBOARD & GAMEPAD)")
+
+        addSwitchRow(
+            list,
+            "Master Anti-Recoil",
+            ControlLayoutManager.isRecoilEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setRecoilEnabled(context, checked)
+            callbacks.onAimProfileUpdated()
+        }
+
+        addSwitchRow(
+            list,
+            "Keyboard & Mouse Recoil",
+            ControlLayoutManager.isRecoilMouseEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setRecoilMouseEnabled(context, checked)
+            callbacks.onAimProfileUpdated()
+        }
+
+        addSwitchRow(
+            list,
+            "Gamepad / Controller Recoil",
+            ControlLayoutManager.isRecoilGamepadEnabled(context),
+            sp
+        ) { checked ->
+            ControlLayoutManager.setRecoilGamepadEnabled(context, checked)
+            callbacks.onAimProfileUpdated()
+        }
 
         addFloatSliderRow(
             list,
@@ -657,105 +664,6 @@ class FloatingSettingsDrawerView(
             format = "%.1fx"
         ) { mult ->
             ControlLayoutManager.setGpRecoilMult(context, mult)
-        }
-
-        addFloatSliderRow(
-            list,
-            label = "Analog Anti-Deadzone",
-            min = 0.0f,
-            max = 0.25f,
-            step = 0.01f,
-            initial = ControlLayoutManager.getGpAntiDeadzone(context),
-            sp = sp,
-            format = "%.0f%%",
-            displayAsPercent = true
-        ) { dz ->
-            ControlLayoutManager.setGpAntiDeadzone(context, dz)
-        }
-
-        addChipSelectorRow(
-            list,
-            labels = arrayOf("Standard", "Linear", "Dynamic"),
-            selectedIndex = ControlLayoutManager.getGpResponseCurve(context),
-            sp = sp
-        ) { idx ->
-            ControlLayoutManager.setGpResponseCurve(context, idx)
-        }
-
-        addSwitchRow(
-            list,
-            "Hair-Trigger Mode (Instant Snap)",
-            ControlLayoutManager.isGpHairTriggerEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setGpHairTriggerEnabled(context, checked)
-        }
-
-        addSwitchRow(
-            list,
-            "RT Rapid-Fire Burst Mode",
-            ControlLayoutManager.isGpTurboRtEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setGpTurboRtEnabled(context, checked)
-        }
-
-        addFloatSliderRow(
-            list,
-            label = "Turbo Rapid-Fire CPS",
-            min = 4f,
-            max = 15f,
-            step = 1f,
-            initial = ControlLayoutManager.getGpTurboCps(context).toFloat(),
-            sp = sp,
-            format = "%.0f CPS"
-        ) { cps ->
-            ControlLayoutManager.setGpTurboCps(context, cps.toInt())
-        }
-
-        addSwitchRow(
-            list,
-            "ADS Micro-Strafe Assist",
-            ControlLayoutManager.isGpAdsMicroStrafeEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setGpAdsMicroStrafeEnabled(context, checked)
-        }
-
-        addChipSelectorRow(
-            list,
-            labels = arrayOf("Combat Fire: Off", "Auto-Drop-Shot", "Crouch-Strafe"),
-            selectedIndex = ControlLayoutManager.getGpCombatFireMode(context),
-            sp = sp
-        ) { idx ->
-            ControlLayoutManager.setGpCombatFireMode(context, idx)
-        }
-
-        addSwitchRow(
-            list,
-            "Dual-Stage Walk vs Tactical Sprint",
-            ControlLayoutManager.isGpDualStageWalkEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setGpDualStageWalkEnabled(context, checked)
-        }
-
-        addChipSelectorRow(
-            list,
-            labels = arrayOf("Default Layout", "Tactical", "Bumper Jumper"),
-            selectedIndex = ControlLayoutManager.getGpButtonLayout(context),
-            sp = sp
-        ) { idx ->
-            ControlLayoutManager.setGpButtonLayout(context, idx)
-        }
-
-        addSwitchRow(
-            list,
-            "Virtual Controller Rumble Feedback",
-            ControlLayoutManager.isGpRumbleFeedbackEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setGpRumbleFeedbackEnabled(context, checked)
         }
 
         addDivider(list)
@@ -910,317 +818,6 @@ class FloatingSettingsDrawerView(
         }
         addDivider(list)
 
-        // 4. AI FOV CIRCLE AIM ASSIST
-        val isProjectionOnline = AiVisionTerminalBus.isScreenVisionActive.value
-        addSectionHeader(
-            list,
-            "AI FOV AIM ASSIST • STATUS: ${if (isProjectionOnline) "ONLINE" else "OFFLINE"}"
-        )
-
-        if (!isProjectionOnline) {
-            list.addView(TextView(context).apply {
-                text = "⚠ Projection Service grant required in main app for Aim Assist, Levels, and Ignore Teammates to work."
-                setTextColor(0xFFFFD180.toInt())
-                textSize = 11f
-                setPadding(sp / 2, 2, sp / 2, sp / 2)
-            })
-        }
-
-        // Gated Aim Assist ON/OFF Switch
-        run {
-            val sw = Switch(context).apply {
-                text = "Aim Assist (${if (ControlLayoutManager.isAiAimEnabled(context)) "ON" else "OFF"})"
-                setTextColor(if (isProjectionOnline) 0xFFFFFFFF.toInt() else 0xFF888888.toInt())
-                textSize = 12.5f
-                isChecked = ControlLayoutManager.isAiAimEnabled(context)
-                isEnabled = isProjectionOnline
-                alpha = if (isProjectionOnline) 1.0f else 0.45f
-                setPadding(sp / 2, sp, sp / 2, sp)
-                setOnCheckedChangeListener { button, checked ->
-                    ControlLayoutManager.setAiAimEnabled(context, checked)
-                    button.text = "Aim Assist (${if (checked) "ON" else "OFF"})"
-                    callbacks.onAimProfileUpdated()
-                    AiVisionTerminalBus.appendLog("DRAWER: Aim Assist ${if (checked) "ON" else "OFF"}")
-                }
-            }
-            list.addView(sw)
-        }
-
-        // Gated Strength Levels: Low (0.5), Med (1.0), High (5.0)
-        val aiStrength = ControlLayoutManager.getAiAimStrength(context)
-        val aiPresetIdx = when {
-            Math.abs(aiStrength - 0.5f) < 0.08f -> 0
-            Math.abs(aiStrength - 1.0f) < 0.08f -> 1
-            Math.abs(aiStrength - 5.0f) < 0.08f -> 2
-            else -> -1
-        }
-        run {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(sp / 2, 4, sp / 2, sp)
-                alpha = if (isProjectionOnline) 1.0f else 0.45f
-            }
-            val labels = arrayOf("Low (0.5)", "Med (1.0)", "High (5.0)")
-            val values = floatArrayOf(0.5f, 1.0f, 5.0f)
-            labels.forEachIndexed { idx, label ->
-                val chip = Button(context).apply {
-                    text = label
-                    isAllCaps = false
-                    textSize = 10.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    minWidth = 0
-                    minHeight = 0
-                    isEnabled = isProjectionOnline
-                    stateListAnimator = null
-                    setPadding(4, 2, 4, 2)
-                    layoutParams = LinearLayout.LayoutParams(
-                        0,
-                        ControlUtils.dpToPx(context, 32f).toInt(),
-                        1f
-                    ).apply {
-                        if (idx < labels.lastIndex) {
-                            marginEnd = ControlUtils.dpToPx(context, 4f).toInt()
-                        }
-                    }
-                    styleChip(this, idx == aiPresetIdx)
-                    setOnClickListener {
-                        if (!isProjectionOnline) return@setOnClickListener
-                        ControlLayoutManager.setAiAimStrength(context, values[idx])
-                        callbacks.onAimProfileUpdated()
-                        AiVisionTerminalBus.appendLog("DRAWER: Level set to $label")
-                        refreshContent(Page.MAIN)
-                    }
-                }
-                row.addView(chip)
-            }
-            list.addView(row)
-        }
-
-        // Gated Fine Strength Slider (0.5 .. 5.0 max)
-        run {
-            val box = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(sp / 2, sp / 2, sp / 2, sp / 2)
-                alpha = if (isProjectionOnline) 1.0f else 0.45f
-            }
-            val curStep = Math.round((aiStrength - 0.5f) * 10f).coerceIn(0, 45)
-            val tv = TextView(context).apply {
-                text = "Assist Strength: ${String.format(Locale.US, "%.1f / 5.0", aiStrength)}"
-                setTextColor(0xFFE0E0E0.toInt())
-                textSize = 12f
-            }
-            val seek = SeekBar(context).apply {
-                max = 45
-                progress = curStep
-                isEnabled = isProjectionOnline
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                        if (!fromUser) return
-                        val next = (0.5f + (progress * 0.1f)).coerceIn(0.5f, 5.0f)
-                        tv.text = "Assist Strength: ${String.format(Locale.US, "%.1f / 5.0", next)}"
-                        ControlLayoutManager.setAiAimStrength(context, next)
-                        callbacks.onAimProfileUpdated()
-                    }
-                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-                })
-            }
-            box.addView(tv)
-            box.addView(seek)
-            list.addView(box)
-        }
-
-        // Gated Ignore Teammates Switch
-        run {
-            val sw = Switch(context).apply {
-                text = "Ignore Teammates"
-                setTextColor(if (isProjectionOnline) 0xFFFFFFFF.toInt() else 0xFF888888.toInt())
-                textSize = 12.5f
-                isChecked = ControlLayoutManager.isAiTeamFilterEnabled(context)
-                isEnabled = isProjectionOnline
-                alpha = if (isProjectionOnline) 1.0f else 0.45f
-                setPadding(sp / 2, sp, sp / 2, sp)
-                setOnCheckedChangeListener { _, checked ->
-                    ControlLayoutManager.setAiTeamFilterEnabled(context, checked)
-                    AiVisionTerminalBus.appendLog("DRAWER: Ignore Teammates ${if (checked) "ON" else "OFF"}")
-                }
-            }
-            list.addView(sw)
-        }
-
-        // Personalization: Show/Hide FOV Circle, Radius 1..250px, Opacity 0=Visible..1=Invisible
-        addSwitchRow(
-            list,
-            "Show FOV Circle",
-            ControlLayoutManager.isAiFovCircleVisible(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setAiFovCircleVisible(context, checked)
-            callbacks.onAimProfileUpdated()
-        }
-
-        addFloatSliderRow(
-            list,
-            label = "FOV Circle Radius (1–250px)",
-            min = 1f,
-            max = 250f,
-            step = 1f,
-            initial = ControlLayoutManager.getAiFovRadiusPx(context),
-            sp = sp,
-            format = "%.0f px"
-        ) { radius ->
-            ControlLayoutManager.setAiFovRadiusPx(context, radius)
-            callbacks.onAimProfileUpdated()
-        }
-
-        addFloatSliderRow(
-            list,
-            label = "FOV Opacity (0=Visible..1=Invis)",
-            min = 0f,
-            max = 1f,
-            step = 0.05f,
-            initial = ControlLayoutManager.getAiFovOpacity(context),
-            sp = sp,
-            format = "%.2f",
-            valueFormatter = { v ->
-                when {
-                    v <= 0.02f -> "0.00 (Visible)"
-                    v >= 0.98f -> "1.00 (Invisible)"
-                    else -> String.format(Locale.US, "%.2f", v)
-                }
-            }
-        ) { opacity ->
-            ControlLayoutManager.setAiFovOpacity(context, opacity)
-            callbacks.onAimProfileUpdated()
-        }
-
-        // Maximum Target Distance threshold (10m–150m)
-        addFloatSliderRow(
-            list,
-            label = "Max Target Distance (10–150m)",
-            min = 10f,
-            max = 150f,
-            step = 5f,
-            initial = ControlLayoutManager.getAiMaxTargetDistance(context).toFloat(),
-            sp = sp,
-            format = "%.0f m"
-        ) { distanceM ->
-            ControlLayoutManager.setAiMaxTargetDistance(context, distanceM.roundToInt())
-            callbacks.onAimProfileUpdated()
-            AiVisionTerminalBus.appendLog("DRAWER: Max Target Distance set to ${distanceM.roundToInt()}m")
-        }
-
-        // Aim Smoothing Factor Slider (1.0 Snap .. 10.0 Anti-Jitter)
-        addFloatSliderRow(
-            list,
-            label = "Aim Smoothing Factor",
-            min = 1.0f,
-            max = 10.0f,
-            step = 0.5f,
-            initial = ControlLayoutManager.getAiSmoothingFactor(context),
-            sp = sp,
-            format = "%.1f",
-            valueFormatter = { v ->
-                when {
-                    v <= 1.5f -> String.format(Locale.US, "%.1f (Instant Snap)", v)
-                    v >= 8.5f -> String.format(Locale.US, "%.1f (Anti-Jitter)", v)
-                    else -> String.format(Locale.US, "%.1f (Balanced)", v)
-                }
-            }
-        ) { factor ->
-            ControlLayoutManager.setAiSmoothingFactor(context, factor)
-            com.example.input.InputBridge.setSmoothingFactor(factor)
-            callbacks.onAimProfileUpdated()
-            AiVisionTerminalBus.appendLog(String.format(Locale.US, "DRAWER: Smoothing Factor set to %.1f", factor))
-        }
-
-        // Screen Calibration Wizard Button
-        run {
-            val isCal = ControlLayoutManager.isScreenCalibrated(context)
-            val calBtn = createPillButton(
-                if (isCal) "Screen Calibration (Calibrated ✓)" else "Screen Calibration Wizard (3-Step)",
-                if (isCal) 0xFF1B3B2B.toInt() else 0xFF2C2C2C.toInt(),
-                if (isCal) 0xFF69F0AE.toInt() else 0xFFFFFFFF.toInt()
-            ).apply {
-                textSize = 11f
-                setOnClickListener {
-                    callbacks.onOpenCalibrationWizard()
-                }
-            }
-            list.addView(calBtn)
-        }
-
-        // Compact Live AI Tracking Terminal
-        val termBox = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(0xFF121212.toInt())
-                setStroke(1, 0x44FFFFFF)
-                cornerRadius = ControlUtils.dpToPx(context, 8f)
-            }
-            val tp = ControlUtils.dpToPx(context, 8f).toInt()
-            setPadding(tp, tp, tp, tp)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = sp / 2
-                bottomMargin = sp
-            }
-        }
-
-        val termHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val termTitle = TextView(context).apply {
-            text = "AI TRACKING TERMINAL • ${AiVisionTerminalBus.aiStatusText.value}"
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val clearTermBtn = createPillButton("Clear", 0xFF2C2C2C.toInt(), 0xFFD0D0D0.toInt()).apply {
-            textSize = 10f
-            setOnClickListener {
-                AiVisionTerminalBus.clearLogs()
-                updateAiTerminalViews()
-            }
-        }
-        termHeader.addView(termTitle)
-        termHeader.addView(clearTermBtn)
-        termBox.addView(termHeader)
-
-        val statusTv = TextView(context).apply {
-            setTextColor(0xFF69F0AE.toInt())
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 4, 0, 2)
-        }
-        val targetTv = TextView(context).apply {
-            setTextColor(0xFFA8A8A8.toInt())
-            textSize = 9.5f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 0, 0, 4)
-        }
-        val logsTv = TextView(context).apply {
-            setTextColor(0xFFE0E0E0.toInt())
-            textSize = 9.5f
-            typeface = Typeface.MONOSPACE
-        }
-        aiTerminalStatusTv = statusTv
-        aiTerminalTargetTv = targetTv
-        aiTerminalLogTv = logsTv
-
-        termBox.addView(statusTv)
-        termBox.addView(targetTv)
-        termBox.addView(logsTv)
-        list.addView(termBox)
-
-        updateAiTerminalViews()
-        aiTerminalHandler.postDelayed(aiTerminalPollRunnable, 350L)
-
-        addDivider(list)
 
         // 5. GYRO SETTINGS
         addSectionHeader(list, "GYRO SETTINGS")
@@ -1940,34 +1537,6 @@ class FloatingSettingsDrawerView(
     private fun updateEnabledVisual(btn: Button, enabled: Boolean) {
         btn.isEnabled = enabled
         btn.alpha = if (enabled) 1.0f else 0.38f
-    }
-
-    private fun updateAiTerminalViews() {
-        val stTv = aiTerminalStatusTv ?: return
-        val tgTv = aiTerminalTargetTv ?: return
-        val lgTv = aiTerminalLogTv ?: return
-
-        val active = AiVisionTerminalBus.isScreenVisionActive.value
-        val tracking = AiVisionTerminalBus.isTracking.value
-        val headline = AiVisionTerminalBus.statusHeadline.value
-        val target = AiVisionTerminalBus.activeTarget.value
-        val logs = AiVisionTerminalBus.terminalLogs.value
-
-        stTv.text = if (active) "● $headline" else "○ OFFLINE (Grant Screen Projection in Main App)"
-        stTv.setTextColor(
-            when {
-                tracking -> 0xFF69F0AE.toInt()
-                active -> 0xFFFFD180.toInt()
-                else -> 0xFFA8A8A8.toInt()
-            }
-        )
-        tgTv.text = if (target != null) {
-            val distTag = if (target.estimatedDistanceM > 0) " ~${target.estimatedDistanceM}m" else ""
-            "STATE: ${if (target.isTracking) "TRACKING" else "NOT TRACKING"} | ${target.detectionMethod}$distTag | OFF: (${target.dxPx},${target.dyPx})px | TEAM SKIP: ${target.teammatesSkipped}"
-        } else {
-            "STATE: NOT TRACKING | NONE | OFF: (0,0)px | TEAM SKIP: 0"
-        }
-        lgTv.text = logs.takeLast(6).joinToString("\n")
     }
 
     private fun addDivider(parent: LinearLayout) {
