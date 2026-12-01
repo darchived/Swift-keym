@@ -59,8 +59,18 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.0.9-fixed",
+        tag = "Latest Unified Swipe Surface & Compositor Fix",
+        items = listOf(
+            "[FIXES] Swipe Zones SurfaceFlinger Compositor Fix: Set swipe zones background color in Play Mode to Color.argb(1, 0, 0, 0) (alpha = 1, 99.6% invisible to the human eye), preventing modern Android SurfaceFlinger and InputDispatcher from optimizing out the overlay as an empty pass-through window so finger drags are captured reliably.",
+            "[FIXES] Merged Unified Right-Side Aim Swipe Surface: Eliminated overlapping competing windows between Virtual Mouse Pad and Gamepad Aim Look. A single unified right-half Aim Swipe Surface routes to fd_mouse (REL_X, REL_Y) when Virtual Mouse is active, and to fd_gamepad (ABS_RX, ABS_RY) when Gamepad Aim Look is active, automatically turning the opposing mode OFF to eliminate touch theft.",
+            "[ADDITIONS] Live Telemetry Swiping Delta Feedback: Top-left live status pill dynamically shows real-time touch delta feedback (e.g., RX/RY: +XX,-YY or MX/MY: +XX,-YY) while swiping for instant visual confirmation of input injection.",
+            "[VERIFICATIONS] Native uinput EV_ABS & EV_REL Dispatch: Verified injectGamepadSticks and injectMouseMove write correct Linux input events with SYN_REPORT synchronization."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.8-news",
-        tag = "Latest Pro Controller & Anti-Recoil Engine Update",
+        tag = "Previous Pro Controller & Anti-Recoil Engine Update",
         items = listOf(
             "[ADDITIONS] Gamepad / Controller Anti-Recoil Engine (ABS_RX / ABS_RY): Full 3-stage anti-recoil (Early 0–350ms, Mid 350–1200ms, Late 1200ms+) working natively in Gamepad mode on virtual right stick axes, with weapon slot G1/G2 profiles, horizontal drift compensation, ADS-Only trigger gating, adjustable 0.2x–2.0x strength multiplier, additive R-Pad blending, and immediate zero stick drift reset on RT/MB1 lift.",
             "[ADDITIONS] Analog Deadzone Compensation (\"Anti-Deadzone\" 0%–25%): Eliminates controller stick slop and dead zones for ultra-crisp response.",

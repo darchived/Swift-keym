@@ -38,6 +38,9 @@ class RPadView(
                 field = value
                 if (value) {
                     resetRightStickImmediate()
+                    setBackgroundColor(Color.TRANSPARENT)
+                } else {
+                    setBackgroundColor(Color.argb(1, 0, 0, 0))
                 }
                 invalidate()
             }
@@ -113,7 +116,7 @@ class RPadView(
     private val rectF = RectF()
 
     init {
-        setBackgroundColor(Color.TRANSPARENT)
+        setBackgroundColor(Color.argb(1, 0, 0, 0))
         isClickable = false
         isFocusable = false
         @SuppressLint("ClickableViewAccessibility")

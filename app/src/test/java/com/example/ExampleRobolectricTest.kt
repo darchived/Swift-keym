@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.8-news • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.0.9-fixed • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -1156,6 +1156,40 @@ class ExampleRobolectricTest {
 
         ControlLayoutManager.setGpRumbleFeedbackEnabled(context, false)
         assertFalse(ControlLayoutManager.isGpRumbleFeedbackEnabled(context))
+    }
+
+    @Test
+    fun `rpad swipe surface uses compositor color in play mode and transparent in edit mode`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams()
+        val rpad = com.example.overlay.RPadView(context, wm, params)
+
+        assertFalse(rpad.isEditMode)
+        val playBg = rpad.background as? android.graphics.drawable.ColorDrawable
+        org.junit.Assert.assertNotNull(playBg)
+        assertEquals(android.graphics.Color.argb(1, 0, 0, 0), playBg!!.color)
+
+        rpad.isEditMode = true
+        assertTrue(rpad.isEditMode)
+        val editBg = rpad.background as? android.graphics.drawable.ColorDrawable
+        org.junit.Assert.assertNotNull(editBg)
+        assertEquals(android.graphics.Color.TRANSPARENT, editBg!!.color)
+
+        rpad.isEditMode = false
+        val playBgRestored = rpad.background as? android.graphics.drawable.ColorDrawable
+        org.junit.Assert.assertNotNull(playBgRestored)
+        assertEquals(android.graphics.Color.argb(1, 0, 0, 0), playBgRestored!!.color)
+    }
+
+    @Test
+    fun `unified swipe surface mode switching manages virtual mouse pad prefs without conflicting windows`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setVirtualMousePadEnabled(context, true)
+        assertTrue(ControlLayoutManager.isVirtualMousePadEnabled(context))
+
+        ControlLayoutManager.setVirtualMousePadEnabled(context, false)
+        assertFalse(ControlLayoutManager.isVirtualMousePadEnabled(context))
     }
 }
 

@@ -176,6 +176,32 @@ class OverlayService : Service() {
     private var liveHudPillParams: WindowManager.LayoutParams? = null
     private var liveHudStatusText: TextView? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var liveSwipeFeedbackText: String = ""
+    private val clearSwipeFeedbackRunnable = Runnable {
+        if (liveSwipeFeedbackText.isNotEmpty()) {
+            liveSwipeFeedbackText = ""
+            liveHudPillRoot?.post { updateLiveHudPill() }
+        }
+    }
+
+    private fun updateLiveSwipeFeedback(feedback: String) {
+        liveSwipeFeedbackText = feedback
+        liveHudPillRoot?.post {
+            updateLiveHudPill()
+            mainHandler.removeCallbacks(clearSwipeFeedbackRunnable)
+            mainHandler.postDelayed(clearSwipeFeedbackRunnable, 250L)
+        }
+    }
+
+    private fun clearLiveSwipeFeedback() {
+        mainHandler.removeCallbacks(clearSwipeFeedbackRunnable)
+        if (liveSwipeFeedbackText.isNotEmpty()) {
+            liveSwipeFeedbackText = ""
+            liveHudPillRoot?.post { updateLiveHudPill() }
+        }
+    }
+
     // Visual-only (strictly FLAG_NOT_TOUCHABLE) Touch Ripple & Center Crosshair windows
     private var touchRippleView: TouchRippleOverlayView? = null
     private var touchRippleParams: WindowManager.LayoutParams? = null
@@ -593,6 +619,7 @@ class OverlayService : Service() {
 
     private fun setupAimSwipeZoneWindow() {
         val zone = AimSwipeZoneView(this)
+        zone.setBackgroundColor(Color.argb(1, 0, 0, 0))
         val params = WindowManager.LayoutParams(
             0,
             0,
@@ -601,7 +628,7 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidthPx / 2
+            x = (screenWidthPx * 0.35f).toInt()
             y = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
@@ -657,26 +684,21 @@ class OverlayService : Service() {
     private fun syncVirtualMousePadFromPrefs() {
         val enabled = ControlLayoutManager.isVirtualMousePadEnabled(this)
         isVirtualMousePadEnabled = enabled
+        if (enabled != isAimEnabled) {
+            setAimEnabled(enabled)
+        } else {
+            virtualMouseToggleBtn?.let { styleChipToggleButton(it, enabled) }
+            quickAimButton?.let { styleChipToggleButton(it, enabled) }
+        }
         val pad = virtualMousePadView ?: return
         val params = virtualMousePadParams ?: return
         val editMode = controlLayout?.isModifiable == true
-        pad.isEditMode = editMode
-        val actuallyVisible = enabled && !isHudHidden
-        val padWidth = ControlUtils.dpToPx(this, 220f).toInt()
-        val padHeight = ControlUtils.dpToPx(this, 164f).toInt()
-        if (actuallyVisible) {
-            val defaultX = (screenWidthPx - padWidth - ControlUtils.dpToPx(this, 28f).toInt()).coerceAtLeast(0)
-            val defaultY = (screenHeightPx - padHeight - ControlUtils.dpToPx(this, 24f).toInt()).coerceAtLeast(0)
-            val maxX = (screenWidthPx - padWidth).coerceAtLeast(0)
-            val maxY = (screenHeightPx - padHeight).coerceAtLeast(0)
-            params.x = ControlLayoutManager.getVirtualMousePadPosX(this, defaultX).coerceIn(0, maxX)
-            params.y = ControlLayoutManager.getVirtualMousePadPosY(this, defaultY).coerceIn(0, maxY)
-            params.width = padWidth
-            params.height = padHeight
+        if (editMode && enabled && !isHudHidden) {
+            pad.isEditMode = true
             params.flags = BASE_WINDOW_FLAGS
             pad.visibility = View.VISIBLE
-            pad.invalidate()
         } else {
+            pad.isEditMode = false
             params.width = 0
             params.height = 0
             params.flags = BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -687,18 +709,16 @@ class OverlayService : Service() {
                 windowManager.updateViewLayout(pad, params)
             } catch (_: Throwable) {}
         }
-        virtualMouseToggleBtn?.let { styleChipToggleButton(it, enabled) }
         updateLiveHudPill()
     }
 
     private fun toggleVirtualMousePad() {
         if (isHudHidden) return
-        val next = !ControlLayoutManager.isVirtualMousePadEnabled(this)
-        ControlLayoutManager.setVirtualMousePadEnabled(this, next)
-        syncVirtualMousePadFromPrefs()
+        val next = !isAimEnabled
+        setAimEnabled(next)
         Toast.makeText(
             this,
-            if (next) "Virtual Mouse Pad ON" else "Virtual Mouse Pad OFF",
+            if (next) "Virtual Mouse Aim Look ON" else "Virtual Mouse Aim Look OFF",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -728,8 +748,16 @@ class OverlayService : Service() {
         }
         val pad = RPadView(this, windowManager, params).apply {
             isEditMode = controlLayout?.isModifiable == true
+            if (!isEditMode) {
+                setBackgroundColor(Color.argb(1, 0, 0, 0))
+            }
             onRightStickDelta = { rx, ry ->
                 InputBridge.sendGamepadStick(true, rx, ry)
+                if (rx != 0 || ry != 0) {
+                    updateLiveSwipeFeedback(String.format(java.util.Locale.US, "RX/RY: %+d,%+d", rx, ry))
+                } else {
+                    clearLiveSwipeFeedback()
+                }
             }
             onGeometryChanged = {
                 syncRPadIntoActiveLayout()
@@ -768,6 +796,9 @@ class OverlayService : Service() {
             params.width = padW
             params.height = padH
             params.flags = BASE_WINDOW_FLAGS
+            if (!editMode) {
+                pad.setBackgroundColor(Color.argb(1, 0, 0, 0))
+            }
             pad.visibility = View.VISIBLE
             pad.invalidate()
         } else {
@@ -1340,7 +1371,8 @@ class OverlayService : Service() {
         } else {
             ""
         }
-        tv.text = "$shizukuDot $slot • $mode($zoom)$gyroTag$rPadTag$aiTag"
+        val swipeTag = if (liveSwipeFeedbackText.isNotEmpty()) " • $liveSwipeFeedbackText" else ""
+        tv.text = "$shizukuDot $slot • $mode($zoom)$gyroTag$rPadTag$aiTag$swipeTag"
     }
 
     private fun releaseAllKeysPanic() {
@@ -1499,12 +1531,14 @@ class OverlayService : Service() {
 
     private fun setAimEnabled(enabled: Boolean) {
         isAimEnabled = enabled && !isHudHidden
+        ControlLayoutManager.setVirtualMousePadEnabled(this, isAimEnabled)
         if (isAimEnabled && isGamepadAimEnabled) {
             isGamepadAimEnabled = false
             gamepadAimToggleBtn?.let { styleChipToggleButton(it, false) }
             InputBridge.sendGamepadStick(true, 0, 0)
         }
         quickAimButton?.let { styleChipToggleButton(it, isAimEnabled) }
+        virtualMouseToggleBtn?.let { styleChipToggleButton(it, isAimEnabled) }
         updateAimZoneWindowLayout()
         aimZoneView?.postPointerCapture(isAimEnabled)
         updateLiveHudPill()
@@ -1524,7 +1558,9 @@ class OverlayService : Service() {
         isGamepadAimEnabled = enabled && !isHudHidden
         if (isGamepadAimEnabled && isAimEnabled) {
             isAimEnabled = false
+            ControlLayoutManager.setVirtualMousePadEnabled(this, false)
             quickAimButton?.let { styleChipToggleButton(it, false) }
+            virtualMouseToggleBtn?.let { styleChipToggleButton(it, false) }
             aimZoneView?.postPointerCapture(false)
         }
         if (!isGamepadAimEnabled) {
@@ -1546,6 +1582,7 @@ class OverlayService : Service() {
             params.width = (screenWidthPx - params.x).coerceAtLeast(1)
             params.height = screenHeightPx
             params.flags = BASE_WINDOW_FLAGS
+            zone.setBackgroundColor(Color.argb(1, 0, 0, 0))
             zone.visibility = View.VISIBLE
         } else {
             zone.resetPointer()
@@ -1954,6 +1991,16 @@ class OverlayService : Service() {
      * and Touch-to-Gyro Hybrid Blending.
      */
     private inner class AimSwipeZoneView(context: Context) : View(context) {
+        init {
+            setBackgroundColor(Color.argb(1, 0, 0, 0))
+            isClickable = false
+            isFocusable = false
+            @SuppressLint("ClickableViewAccessibility")
+            setOnTouchListener { _, event ->
+                onTouchEvent(event)
+            }
+        }
+
         private var activePointerId = MotionEvent.INVALID_POINTER_ID
         private var downX = 0f
         private var downY = 0f
@@ -2000,6 +2047,7 @@ class OverlayService : Service() {
             if (isGamepadRightStickActive) {
                 isGamepadRightStickActive = false
                 InputBridge.sendGamepadStick(true, 0, 0)
+                clearLiveSwipeFeedback()
             }
         }
 
@@ -2064,6 +2112,7 @@ class OverlayService : Service() {
                         val mapped = RPadView.mapDeltaToRightStick16(floatX, floatY, rPadSens)
                         isGamepadRightStickActive = true
                         InputBridge.sendGamepadStick(true, mapped.first, mapped.second)
+                        updateLiveSwipeFeedback(String.format(java.util.Locale.US, "RX/RY: %+d,%+d", mapped.first, mapped.second))
                         flushHandler.removeCallbacks(gamepadResetRunnable)
                         flushHandler.postDelayed(gamepadResetRunnable, 16L)
                     }
@@ -2072,6 +2121,7 @@ class OverlayService : Service() {
                         InputBridge.injectPointerCapture(true)
                     }
                     InputBridge.sendMouseMove(sendX.toFloat(), sendY.toFloat())
+                    updateLiveSwipeFeedback(String.format(java.util.Locale.US, "MX/MY: %+d,%+d", sendX, sendY))
                 }
                 // Update Touch-to-Gyro hybrid zoom scale continuously
                 gyroController?.adsZoomScale = computeCurrentAdsZoomMultiplier()
@@ -2139,6 +2189,7 @@ class OverlayService : Service() {
                 isGamepadRightStickActive = false
                 InputBridge.sendGamepadStick(true, 0, 0)
             }
+            clearLiveSwipeFeedback()
             gyroController?.isTouchSwiping = false
         }
 
@@ -2227,6 +2278,7 @@ class OverlayService : Service() {
         fun resetPointer() {
             activePointerId = MotionEvent.INVALID_POINTER_ID
             isDragging = false
+            clearLiveSwipeFeedback()
             stopFlushLoopAndClear()
         }
 
@@ -2460,6 +2512,7 @@ class OverlayService : Service() {
                     isGamepadRightStickActive = false
                     InputBridge.sendGamepadStick(true, 0, 0)
                 }
+                clearLiveSwipeFeedback()
                 startFlushLoop()
             }
         }
