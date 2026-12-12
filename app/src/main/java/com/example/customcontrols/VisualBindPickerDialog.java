@@ -135,6 +135,9 @@ public class VisualBindPickerDialog {
                             60f,
                             56f
                     );
+                    if (code == LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI || code == LwjglGlfwKeycode.GAMEPAD_RT) {
+                        data.passThruEnabled = true;
+                    }
                     controlLayout.addControlButton(data);
                     controlLayout.notifyLayoutModified();
                 }

@@ -59,6 +59,15 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.1.0-fixing02",
+        tag = "Latest Controller Shoot-While-Aiming & Input Conflict Fix",
+        items = listOf(
+            "[FIXES] Camera Freezes While Holding Shoot in Controller Mode: Stopped background Mouse Anti-Recoil EV_REL & Pointer Capture injection from firing simultaneously while shooting in Controller mode (Gamepad Aim Look, R-Pad, R-Stick, or RT/LT), which previously locked out Controller Right-Stick camera movement until Shoot was released.",
+            "[FIXES] Aim While Holding Shoot Button (Pass-Thru to Right Stick): Fixed Shoot button pass-thru drag forwarding in Gamepad Aim Look and R-Pad modes so sliding your thumb while pressing Shoot smoothly drives Gamepad Right Stick (ABS_RX/ABS_RY) instead of falling back to Mouse or dropping deltas.",
+            "[FIXES] R-Pad & Virtual Mouse Mode Isolation + Smoother Shoot Clicks: Automatically disables Virtual Mouse Aim Look when turning on R-Pad (and vice versa), defaults newly spawned RT/Fire buttons to pass-thru enabled, and removes full-screen TouchRipple window relayout churn on Shoot presses."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.1.0-fixing",
         tag = "Latest Level Camera Aiming & Controller Anti-Recoil UI",
         items = listOf(

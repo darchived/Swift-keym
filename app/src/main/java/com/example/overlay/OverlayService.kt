@@ -103,6 +103,56 @@ class OverlayService : Service() {
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        internal data class RecoilChannelDecision(
+            val allowMouseRecoil: Boolean,
+            val allowGamepadRecoil: Boolean
+        )
+
+        internal fun resolveRecoilChannels(
+            canRun: Boolean,
+            recoilMaster: Boolean,
+            mouseToggleOn: Boolean,
+            gamepadToggleOn: Boolean,
+            isShooting: Boolean,
+            adsSatisfied: Boolean,
+            isMouseAimActive: Boolean,
+            isGamepadAimActive: Boolean,
+            isRPadActive: Boolean,
+            isGamepadRtDown: Boolean,
+            isGamepadLtDown: Boolean,
+            hasGamepadRightStickControl: Boolean,
+            preferControllerTab: Boolean
+        ): RecoilChannelDecision {
+            if (!canRun || !recoilMaster || !isShooting || !adsSatisfied) {
+                return RecoilChannelDecision(allowMouseRecoil = false, allowGamepadRecoil = false)
+            }
+            val controllerMode = isGamepadAimActive ||
+                (isRPadActive && !isMouseAimActive) ||
+                isGamepadRtDown ||
+                isGamepadLtDown ||
+                (!isMouseAimActive && hasGamepadRightStickControl) ||
+                (!isMouseAimActive && preferControllerTab)
+            val runMouse = mouseToggleOn && (isMouseAimActive || !controllerMode)
+            val runGamepad = gamepadToggleOn && (controllerMode || isGamepadRtDown)
+            return RecoilChannelDecision(allowMouseRecoil = runMouse, allowGamepadRecoil = runGamepad)
+        }
+
+        internal fun shouldRoutePassThruToGamepad(
+            isMouseAimActive: Boolean,
+            isGamepadAimActive: Boolean,
+            isRPadActive: Boolean,
+            isGamepadRtDown: Boolean,
+            isGamepadLtDown: Boolean,
+            hasGamepadRightStickControl: Boolean
+        ): Boolean {
+            if (isMouseAimActive) return false
+            return isGamepadAimActive ||
+                isRPadActive ||
+                isGamepadRtDown ||
+                isGamepadLtDown ||
+                hasGamepadRightStickControl
+        }
     }
 
     private lateinit var windowManager: WindowManager
@@ -234,12 +284,23 @@ class OverlayService : Service() {
             val recoilAdsOnly = ControlLayoutManager.isRecoilAdsOnly(this@OverlayService)
             val adsSatisfied = !recoilAdsOnly || isAds
 
-            val mouseRecoilActive = canRun && recoilMaster &&
-                ControlLayoutManager.isRecoilMouseEnabled(this@OverlayService) &&
-                isShooting && adsSatisfied
-            val gpRecoilActive = canRun && recoilMaster &&
-                ControlLayoutManager.isRecoilGamepadEnabled(this@OverlayService) &&
-                isShooting && adsSatisfied
+            val decision = resolveRecoilChannels(
+                canRun = canRun,
+                recoilMaster = recoilMaster,
+                mouseToggleOn = ControlLayoutManager.isRecoilMouseEnabled(this@OverlayService),
+                gamepadToggleOn = ControlLayoutManager.isRecoilGamepadEnabled(this@OverlayService),
+                isShooting = isShooting,
+                adsSatisfied = adsSatisfied,
+                isMouseAimActive = isAimEnabled,
+                isGamepadAimActive = isGamepadAimEnabled,
+                isRPadActive = ControlLayoutManager.isRPadEnabled(this@OverlayService),
+                isGamepadRtDown = InputBridge.isGamepadRtDown,
+                isGamepadLtDown = InputBridge.isGamepadLtDown,
+                hasGamepadRightStickControl = hasGamepadRightStickControl(),
+                preferControllerTab = ControlLayoutManager.isRecoilControllerTab(this@OverlayService)
+            )
+            val mouseRecoilActive = decision.allowMouseRecoil
+            val gpRecoilActive = decision.allowGamepadRecoil
 
             if (mouseRecoilActive || gpRecoilActive) {
                 val slot = ControlLayoutManager.getActiveRecoilSlot(this@OverlayService)
@@ -279,6 +340,16 @@ class OverlayService : Service() {
             }
             antiRecoilHandler.postDelayed(this, 16L)
         }
+    }
+
+    private fun hasGamepadRightStickControl(): Boolean {
+        val list = controlLayout?.layout?.mJoystickDataList ?: return false
+        for (i in 0 until list.size) {
+            if (list[i].stickMode == com.example.customcontrols.ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK) {
+                return true
+            }
+        }
+        return false
     }
 
     private val windowOverlayHost = object : ControlLayout.WindowOverlayHost {
@@ -406,6 +477,10 @@ class OverlayService : Service() {
             aimZoneView?.addPassThruDelta(dx, dy)
         }
 
+        override fun onPassThruAimEnd() {
+            aimZoneView?.endPassThruAim()
+        }
+
         override fun onVirtualMouseTouchActivity() {
             // No idle keep-alive pulse so Android InputDispatcher maintains GeForce NOW pointer capture
         }
@@ -437,6 +512,7 @@ class OverlayService : Service() {
                     Toast.makeText(this@OverlayService, "Gamepad Aim Look ON", Toast.LENGTH_SHORT).show()
                 }
                 LwjglGlfwKeycode.SPECIALBTN_RPAD -> {
+                    if (isAimEnabled) setAimEnabled(false)
                     ControlLayoutManager.setRPadEnabled(this@OverlayService, true)
                     controlLayout?.isModifiable = true
                     syncRPadFromPrefs()
@@ -565,6 +641,16 @@ class OverlayService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         updateScreenDimensions()
+        touchRippleParams?.let { rp ->
+            rp.width = screenWidthPx
+            rp.height = screenHeightPx
+            touchRippleView?.takeIf { it.isAttachedToWindow }?.let { rv ->
+                try {
+                    windowManager.updateViewLayout(rv, rp)
+                } catch (_: Throwable) {
+                }
+            }
+        }
         updateAimZoneWindowLayout()
         syncVirtualMousePadFromPrefs()
         syncRPadFromPrefs()
@@ -827,6 +913,9 @@ class OverlayService : Service() {
     private fun toggleRPad() {
         if (isHudHidden) return
         val next = !ControlLayoutManager.isRPadEnabled(this)
+        if (next && isAimEnabled) {
+            setAimEnabled(false)
+        }
         ControlLayoutManager.setRPadEnabled(this, next)
         syncRPadIntoActiveLayout()
         syncRPadFromPrefs()
@@ -992,8 +1081,8 @@ class OverlayService : Service() {
     private fun setupTouchRippleWindow() {
         val ripple = TouchRippleOverlayView(this)
         val params = WindowManager.LayoutParams(
-            0,
-            0,
+            screenWidthPx,
+            screenHeightPx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
@@ -1017,23 +1106,9 @@ class OverlayService : Service() {
 
     private fun updateRippleWindowState(active: Boolean) {
         val ripple = touchRippleView ?: return
-        val params = touchRippleParams ?: return
-        if (active && !isHudHidden) {
-            params.width = screenWidthPx
-            params.height = screenHeightPx
-            params.flags = BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            ripple.visibility = View.VISIBLE
-        } else {
-            params.width = 0
-            params.height = 0
-            params.flags = BASE_WINDOW_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            ripple.visibility = View.GONE
-        }
-        if (ripple.isAttachedToWindow) {
-            try {
-                windowManager.updateViewLayout(ripple, params)
-            } catch (_: Throwable) {
-            }
+        val targetVis = if (active && !isHudHidden) View.VISIBLE else View.GONE
+        if (ripple.visibility != targetVis) {
+            ripple.visibility = targetVis
         }
     }
 
@@ -1496,6 +1571,11 @@ class OverlayService : Service() {
             gamepadAimToggleBtn?.let { styleChipToggleButton(it, false) }
             InputBridge.sendGamepadStick(true, 0, 0)
         }
+        if (isAimEnabled && ControlLayoutManager.isRPadEnabled(this)) {
+            ControlLayoutManager.setRPadEnabled(this, false)
+            syncRPadIntoActiveLayout()
+            syncRPadFromPrefs()
+        }
         quickAimButton?.let { styleChipToggleButton(it, isAimEnabled) }
         virtualMouseToggleBtn?.let { styleChipToggleButton(it, isAimEnabled) }
         updateAimZoneWindowLayout()
@@ -1661,6 +1741,9 @@ class OverlayService : Service() {
                     }
 
                     override fun onRPadSettingsChanged() {
+                        if (ControlLayoutManager.isRPadEnabled(this@OverlayService) && isAimEnabled) {
+                            setAimEnabled(false)
+                        }
                         syncRPadIntoActiveLayout()
                         syncRPadFromPrefs()
                     }
@@ -1958,6 +2041,8 @@ class OverlayService : Service() {
 
         // Zero-lag Gamepad Aim velocity hold state (prevents 8ms vs 16.67ms beat stutter)
         private var lastMoveTimeMs = 0L
+        private var passThruLastTimeMs = 0L
+        private var passThruActiveUntilMs = 0L
         private var gpVelX = 0f
         private var gpVelY = 0f
         private var gpVelTimestampMs = 0L
@@ -1983,8 +2068,10 @@ class OverlayService : Service() {
         private val flushHandler = Handler(flushThread.looper)
 
         private val gamepadResetRunnable = Runnable {
-            val stillDragging = isGamepadAimEnabled && isDragging && activePointerId != MotionEvent.INVALID_POINTER_ID
-            val edgeActive = if (stillDragging) {
+            val nowMs = SystemClock.uptimeMillis()
+            val passThruAlive = synchronized(aimLock) { nowMs <= passThruActiveUntilMs }
+            val stillDragging = (isGamepadAimEnabled && isDragging && activePointerId != MotionEvent.INVALID_POINTER_ID) || passThruAlive
+            val edgeActive = if (isGamepadAimEnabled && isDragging && activePointerId != MotionEvent.INVALID_POINTER_ID) {
                 val (tx, ty) = synchronized(aimLock) { currTouchX to currTouchY }
                 computeGamepadEdgeHoldStick(tx, ty, width, height, ControlLayoutManager.getRPadSensitivity(context)) != null
             } else {
@@ -1997,6 +2084,10 @@ class OverlayService : Service() {
                 synchronized(aimLock) {
                     gpVelX = 0f
                     gpVelY = 0f
+                    passThruLastTimeMs = 0L
+                    if (!stillDragging) {
+                        passThruActiveUntilMs = 0L
+                    }
                 }
                 InputBridge.sendGamepadStick(true, 0, 0)
                 clearLiveSwipeFeedback()
@@ -2014,7 +2105,9 @@ class OverlayService : Service() {
                 var touchDragging = false
                 var tx = 0f
                 var ty = 0f
-                val routeToGamepad = isGamepadAimEnabled
+                val nowMs = SystemClock.uptimeMillis()
+                val passThruGpActive = synchronized(aimLock) { nowMs <= passThruActiveUntilMs }
+                val routeToGamepad = isGamepadAimEnabled || (!isAimEnabled && (passThruGpActive || isGamepadRightStickActive))
                 synchronized(aimLock) {
                     if (quickTurnRemainingTicks > 0) {
                         pendingDx += quickTurnPerTickDx
@@ -2037,7 +2130,7 @@ class OverlayService : Service() {
                     }
 
                     if (routeToGamepad) {
-                        val velAgeMs = if (gpVelTimestampMs > 0L) (SystemClock.uptimeMillis() - gpVelTimestampMs) else 999L
+                        val velAgeMs = if (gpVelTimestampMs > 0L) (nowMs - gpVelTimestampMs) else 999L
                         when {
                             velAgeMs <= 28L -> {
                                 floatX = gpVelX
@@ -2057,7 +2150,7 @@ class OverlayService : Service() {
                         touchDragging = isDragging && activePointerId != MotionEvent.INVALID_POINTER_ID
                         tx = currTouchX
                         ty = currTouchY
-                        if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                        if (activePointerId != MotionEvent.INVALID_POINTER_ID || nowMs <= passThruActiveUntilMs) {
                             keepRunning = true
                         }
                     } else {
@@ -2079,7 +2172,7 @@ class OverlayService : Service() {
                 }
                 if (routeToGamepad) {
                     val rPadSens = ControlLayoutManager.getRPadSensitivity(context)
-                    val edgeStick = if (touchDragging) {
+                    val edgeStick = if (isGamepadAimEnabled && touchDragging) {
                         computeGamepadEdgeHoldStick(tx, ty, width, height, rPadSens)
                     } else {
                         null
@@ -2214,7 +2307,7 @@ class OverlayService : Service() {
 
         private fun computeCurrentAdsZoomMultiplier(): Float {
             synchronized(adsRampLock) {
-                val isAds = InputBridge.isSecondaryMouseDown
+                val isAds = InputBridge.isSecondaryMouseDown || InputBridge.isGamepadLtDown
                 val now = SystemClock.uptimeMillis()
                 val adsBase = ControlLayoutManager.getAimAdsMultiplier(context)
                 val zoomFactor = ControlLayoutManager.getZoomFactorForLevel(ControlLayoutManager.getAimZoomLevel(context))
@@ -2260,6 +2353,8 @@ class OverlayService : Service() {
                 inertiaVelY = 0f
                 isInertiaGliding = false
                 lastMoveTimeMs = 0L
+                passThruLastTimeMs = 0L
+                passThruActiveUntilMs = 0L
                 gpVelX = 0f
                 gpVelY = 0f
                 gpVelTimestampMs = 0L
@@ -2317,11 +2412,70 @@ class OverlayService : Service() {
 
         fun addPassThruDelta(dx: Float, dy: Float) {
             if (isHudHidden || controlLayout?.isModifiable == true) return
+            val routeToGamepad = Companion.shouldRoutePassThruToGamepad(
+                isMouseAimActive = isAimEnabled,
+                isGamepadAimActive = isGamepadAimEnabled,
+                isRPadActive = ControlLayoutManager.isRPadEnabled(context),
+                isGamepadRtDown = InputBridge.isGamepadRtDown,
+                isGamepadLtDown = InputBridge.isGamepadLtDown,
+                hasGamepadRightStickControl = hasGamepadRightStickControl()
+            )
+            if (routeToGamepad) {
+                val now = SystemClock.uptimeMillis()
+                val adsMult = computeCurrentAdsZoomMultiplier()
+                val (_, cleanDy) = synchronized(aimLock) {
+                    val recentHoriz = abs(lastSwipeDirX) > abs(lastSwipeDirY) * 1.6f
+                    val (supX, supY) = RPadView.suppressHorizontalSwipeWobble(dx * adsMult, dy * adsMult, recentHoriz)
+                    val dtMs = if (passThruLastTimeMs > 0L) {
+                        (now - passThruLastTimeMs).toFloat().coerceIn(4f, 45f)
+                    } else {
+                        16.67f
+                    }
+                    passThruLastTimeMs = now
+                    passThruActiveUntilMs = now + 54L
+                    if (abs(supX) > 0.25f) lastSwipeDirX = supX
+                    if (abs(supY) > 0.25f) lastSwipeDirY = supY
+                    val dtScale = (16.67f / dtMs).coerceIn(0.45f, 2.2f)
+                    val velX = supX * dtScale
+                    val velY = supY * dtScale
+                    gpVelX = if (hasPrevMoveSample) gpVelX * 0.22f + velX * 0.78f else velX
+                    gpVelY = if (hasPrevMoveSample) gpVelY * 0.22f + velY * 0.78f else velY
+                    gpVelTimestampMs = now
+                    hasPrevMoveSample = true
+                    supX to supY
+                }
+                if (cleanDy > 0f) {
+                    synchronized(aimLock) {
+                        thumbDownDragAccumulator += cleanDy
+                    }
+                }
+                startFlushLoop()
+                return
+            }
             synchronized(aimLock) {
                 pendingDx += dx
                 pendingDy += dy
             }
             startFlushLoop()
+        }
+
+        fun endPassThruAim() {
+            synchronized(aimLock) {
+                passThruLastTimeMs = 0L
+                passThruActiveUntilMs = 0L
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                    gpVelX = 0f
+                    gpVelY = 0f
+                    gpVelTimestampMs = 0L
+                    lastSwipeDirX = 0f
+                    lastSwipeDirY = 0f
+                    hasPrevMoveSample = false
+                }
+            }
+            if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                flushHandler.removeCallbacks(gamepadResetRunnable)
+                flushHandler.post(gamepadResetRunnable)
+            }
         }
 
         fun performSmoothQuickTurn(degrees: Int) {

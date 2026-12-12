@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.1.0-fixing • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.1.0-fixing02 • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -945,6 +945,176 @@ class ExampleRobolectricTest {
         assertTrue("Low preset ($lowY) must clear typical inner controller deadzones", lowY in 4500..6500)
         assertTrue("Med preset ($medY) must scale above Low ($lowY)", medY > lowY)
         assertTrue("High preset ($highY) must scale above Med ($medY)", highY > medY)
+    }
+
+    @Test
+    fun `controller mode recoil suppresses mouse EV_REL while keeping gamepad recoil active`() {
+        // Switching to Controller (Gamepad Aim Look ON) with BOTH recoil switches active must NEVER emit Mouse EV_REL
+        val gpAimDecision = com.example.overlay.OverlayService.resolveRecoilChannels(
+            canRun = true,
+            recoilMaster = true,
+            mouseToggleOn = true,
+            gamepadToggleOn = true,
+            isShooting = true,
+            adsSatisfied = true,
+            isMouseAimActive = false,
+            isGamepadAimActive = true,
+            isRPadActive = false,
+            isGamepadRtDown = false,
+            isGamepadLtDown = false,
+            hasGamepadRightStickControl = false,
+            preferControllerTab = false
+        )
+        assertFalse("Mouse anti-recoil must be blocked in Gamepad Aim Look mode", gpAimDecision.allowMouseRecoil)
+        assertTrue("Gamepad anti-recoil must run in Gamepad Aim Look mode", gpAimDecision.allowGamepadRecoil)
+
+        // Switching to Controller via R-Pad ON or RT down also blocks Mouse EV_REL
+        val rPadDecision = com.example.overlay.OverlayService.resolveRecoilChannels(
+            canRun = true,
+            recoilMaster = true,
+            mouseToggleOn = true,
+            gamepadToggleOn = true,
+            isShooting = true,
+            adsSatisfied = true,
+            isMouseAimActive = false,
+            isGamepadAimActive = false,
+            isRPadActive = true,
+            isGamepadRtDown = true,
+            isGamepadLtDown = false,
+            hasGamepadRightStickControl = false,
+            preferControllerTab = false
+        )
+        assertFalse("Mouse anti-recoil must be blocked in R-Pad controller mode", rPadDecision.allowMouseRecoil)
+        assertTrue("Gamepad anti-recoil must run in R-Pad controller mode", rPadDecision.allowGamepadRecoil)
+
+        // Pure KBM / Virtual Mouse Aim Look runs Mouse recoil and suppresses Gamepad recoil
+        val mouseDecision = com.example.overlay.OverlayService.resolveRecoilChannels(
+            canRun = true,
+            recoilMaster = true,
+            mouseToggleOn = true,
+            gamepadToggleOn = true,
+            isShooting = true,
+            adsSatisfied = true,
+            isMouseAimActive = true,
+            isGamepadAimActive = false,
+            isRPadActive = false,
+            isGamepadRtDown = false,
+            isGamepadLtDown = false,
+            hasGamepadRightStickControl = false,
+            preferControllerTab = false
+        )
+        assertTrue("Mouse anti-recoil runs in Virtual Mouse Aim Look mode", mouseDecision.allowMouseRecoil)
+        assertFalse("Gamepad anti-recoil stays idle in Mouse mode", mouseDecision.allowGamepadRecoil)
+    }
+
+    @Test
+    fun `shoot pass thru routes to gamepad right stick in controller modes and notifies release`() {
+        assertTrue(
+            com.example.overlay.OverlayService.shouldRoutePassThruToGamepad(
+                isMouseAimActive = false,
+                isGamepadAimActive = true,
+                isRPadActive = false,
+                isGamepadRtDown = false,
+                isGamepadLtDown = false,
+                hasGamepadRightStickControl = false
+            )
+        )
+        assertTrue(
+            com.example.overlay.OverlayService.shouldRoutePassThruToGamepad(
+                isMouseAimActive = false,
+                isGamepadAimActive = false,
+                isRPadActive = true,
+                isGamepadRtDown = false,
+                isGamepadLtDown = false,
+                hasGamepadRightStickControl = false
+            )
+        )
+        assertTrue(
+            com.example.overlay.OverlayService.shouldRoutePassThruToGamepad(
+                isMouseAimActive = false,
+                isGamepadAimActive = false,
+                isRPadActive = false,
+                isGamepadRtDown = true,
+                isGamepadLtDown = false,
+                hasGamepadRightStickControl = false
+            )
+        )
+        assertFalse(
+            com.example.overlay.OverlayService.shouldRoutePassThruToGamepad(
+                isMouseAimActive = true,
+                isGamepadAimActive = false,
+                isRPadActive = false,
+                isGamepadRtDown = false,
+                isGamepadLtDown = false,
+                hasGamepadRightStickControl = false
+            )
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val layout = ControlLayout(context)
+        layout.setOverlayWindowMode(true)
+        var deltaCount = 0
+        var lastDx = 0f
+        var endCount = 0
+        layout.setWindowOverlayHost(object : ControlLayout.WindowOverlayHost {
+            override fun getOverlayScreenWidth(): Int = 1920
+            override fun getOverlayScreenHeight(): Int = 1080
+            override fun attachControlWindow(view: android.view.View, x: Int, y: Int, width: Int, height: Int, visible: Boolean) {}
+            override fun updateControlWindow(view: android.view.View, x: Int, y: Int, width: Int, height: Int, visible: Boolean) {}
+            override fun detachControlWindow(view: android.view.View) {}
+            override fun getControlWindowX(view: android.view.View): Int = 0
+            override fun getControlWindowY(view: android.view.View): Int = 0
+            override fun onPassThruAimDelta(dx: Float, dy: Float) {
+                deltaCount++
+                lastDx = dx
+            }
+            override fun onPassThruAimEnd() {
+                endCount++
+            }
+        })
+
+        val shootData = ControlData(
+            "Shoot",
+            intArrayOf(LwjglGlfwKeycode.GAMEPAD_RT, 0, 0, 0),
+            "0.84 * \${screen_width}",
+            "0.68 * \${screen_height}",
+            88f,
+            88f
+        ).apply {
+            passThruEnabled = true
+        }
+        val shootBtn = com.example.customcontrols.ControlButton(context, layout, shootData)
+        shootBtn.layout(0, 0, 120, 120)
+
+        val down = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, 60f, 60f, 0)
+        shootBtn.onTouchEvent(down)
+        down.recycle()
+        assertTrue("Pressing RT Shoot button must set isGamepadRtDown", com.example.input.InputBridge.isGamepadRtDown)
+
+        // Move past 3px slop then drag right while still holding Shoot
+        val slopMove = MotionEvent.obtain(0L, 18L, MotionEvent.ACTION_MOVE, 66f, 60f, 0)
+        shootBtn.onTouchEvent(slopMove)
+        slopMove.recycle()
+
+        val aimMove = MotionEvent.obtain(0L, 32L, MotionEvent.ACTION_MOVE, 86f, 60f, 0)
+        shootBtn.onTouchEvent(aimMove)
+        aimMove.recycle()
+
+        assertTrue("Holding Shoot and dragging must emit pass-thru aim deltas", deltaCount > 0 && lastDx > 0f)
+        assertTrue("RT must remain held while dragging aim", com.example.input.InputBridge.isGamepadRtDown)
+
+        // Two-finger / concurrent R-Pad aim while RT is held + recoil active merges cleanly without freezing camera
+        val svc = com.example.input.ShizukuInputService()
+        svc.setGamepadRecoilOffset(0, 4200)
+        svc.injectGamepadSticks(0, 0, 16000, 0)
+        assertEquals("Camera horizontal turn must remain responsive while shooting with recoil", 16000, svc.curGpRx)
+
+        val up = MotionEvent.obtain(0L, 48L, MotionEvent.ACTION_UP, 86f, 60f, 0)
+        shootBtn.onTouchEvent(up)
+        up.recycle()
+
+        assertFalse("Releasing Shoot must clear isGamepadRtDown", com.example.input.InputBridge.isGamepadRtDown)
+        assertEquals("Releasing pass-thru drag must notify onPassThruAimEnd", 1, endCount)
     }
 }
 

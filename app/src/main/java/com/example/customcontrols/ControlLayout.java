@@ -63,6 +63,7 @@ public class ControlLayout extends FrameLayout {
         default void onQuickTurnRequested(int degrees) {}
         default void onFreeLookChanged(boolean active) {}
         default void onPassThruAimDelta(float dx, float dy) {}
+        default void onPassThruAimEnd() {}
         default void onVirtualMouseTouchActivity() {}
         default void onShowRadialWheel(ControlData data, float rawX, float rawY) {}
         default void onUpdateRadialWheel(float rawX, float rawY) {}
@@ -526,6 +527,12 @@ public class ControlLayout extends FrameLayout {
             mWindowHost.onPassThruAimDelta(dx, dy);
         } else {
             InputBridge.sendMouseMove(dx, dy);
+        }
+    }
+
+    public void notifyPassThruAimEnd() {
+        if (mWindowHost != null) {
+            mWindowHost.onPassThruAimEnd();
         }
     }
 

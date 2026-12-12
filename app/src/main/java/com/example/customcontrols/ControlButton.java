@@ -677,8 +677,12 @@ public class ControlButton extends Button implements ControlInterface {
                 int idx = event.getActionIndex();
                 int liftedId = event.getPointerId(idx);
                 if (liftedId == passThruPointerId) {
+                    boolean wasDraggingPassThru = passThruDragging;
                     passThruPointerId = MotionEvent.INVALID_POINTER_ID;
                     passThruDragging = false;
+                    if (wasDraggingPassThru && mParentLayout != null) {
+                        mParentLayout.notifyPassThruAimEnd();
+                    }
                 }
                 if (liftedId == activePointerId) {
                     int replacementIdx = -1;
@@ -716,9 +720,13 @@ public class ControlButton extends Button implements ControlInterface {
     }
 
     private void finishPlayRelease() {
+        boolean wasDraggingPassThru = passThruDragging;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         passThruPointerId = MotionEvent.INVALID_POINTER_ID;
         passThruDragging = false;
+        if (wasDraggingPassThru && mParentLayout != null) {
+            mParentLayout.notifyPassThruAimEnd();
+        }
         mParentLayout.notifyVirtualMouseTouchActivity();
 
         if (isDpadControl()) {
