@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.1.0 • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.1.0-fixing • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -881,6 +881,70 @@ class ExampleRobolectricTest {
         m2.recycle()
 
         assertTrue("Remaining pointer must continue turning after pointer handoff", events.any { it.first > 0 })
+    }
+
+    @Test
+    fun `horizontal left to right swipe suppresses vertical wobble and upper band edgeRy jump`() {
+        val (cleanX1, cleanY1) = com.example.overlay.RPadView.suppressHorizontalSwipeWobble(8.0f, -1.0f, true)
+        assertEquals(8.0f, cleanX1, 0.001f)
+        assertEquals(0f, cleanY1, 0.001f)
+
+        val (cleanX2, cleanY2) = com.example.overlay.RPadView.suppressHorizontalSwipeWobble(-6.5f, 0.9f, true)
+        assertEquals(-6.5f, cleanX2, 0.001f)
+        assertEquals(0f, cleanY2, 0.001f)
+
+        // Sub-threshold noise must not explode to 4600; dominant X ignores tiny cross-axis Y
+        assertEquals(0 to 0, com.example.overlay.RPadView.applyDeadzoneFloor(100, -250))
+        val boostedHoriz = com.example.overlay.RPadView.applyDeadzoneFloor(14000, -800)
+        assertTrue(boostedHoriz.first >= 4600)
+        assertEquals(0, boostedHoriz.second)
+
+        // Swiping strictly left-to-right near the top of RPadView must NOT snap vertical edgeRy UP/DOWN
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setRPadSensitivity(context, 1.0f)
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(400, 300)
+        val pad = com.example.overlay.RPadView(context, wm, params)
+        pad.layout(0, 0, 400, 300)
+        pad.isEditMode = false
+
+        val events = mutableListOf<Pair<Int, Int>>()
+        pad.onRightStickDelta = { rx, ry -> events.add(rx to ry) }
+
+        val down = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, 120f, 12f, 0)
+        pad.dispatchTouchEvent(down)
+        down.recycle()
+
+        val slop = MotionEvent.obtain(0L, 18L, MotionEvent.ACTION_MOVE, 130f, 11.4f, 0)
+        pad.dispatchTouchEvent(slop)
+        slop.recycle()
+
+        val swipeHoriz = MotionEvent.obtain(0L, 34L, MotionEvent.ACTION_MOVE, 240f, 12.2f, 0)
+        pad.dispatchTouchEvent(swipeHoriz)
+        swipeHoriz.recycle()
+
+        assertTrue("Expected horizontal stick events", events.any { it.first > 0 })
+        assertTrue("Horizontal swipe near top edge must keep RY == 0 instead of jerking up/down", events.all { it.second == 0 })
+    }
+
+    @Test
+    fun `controller anti recoil tab persists and low med high presets clear deadzone cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setRecoilControllerTab(context, true)
+        assertTrue(ControlLayoutManager.isRecoilControllerTab(context))
+        ControlLayoutManager.setRecoilControllerTab(context, false)
+        assertFalse(ControlLayoutManager.isRecoilControllerTab(context))
+
+        val (offX, offY) = ControlLayoutManager.computeGamepadRecoilStick(0.0f, 0.0f, 1.0f)
+        assertEquals(0, offX)
+        assertEquals(0, offY)
+
+        val (_, lowY) = ControlLayoutManager.computeGamepadRecoilStick(0.15f, 0f, 1.0f)
+        val (_, medY) = ControlLayoutManager.computeGamepadRecoilStick(0.35f, 0f, 1.0f)
+        val (_, highY) = ControlLayoutManager.computeGamepadRecoilStick(0.65f, 0f, 1.0f)
+        assertTrue("Low preset ($lowY) must clear typical inner controller deadzones", lowY in 4500..6500)
+        assertTrue("Med preset ($medY) must scale above Low ($lowY)", medY > lowY)
+        assertTrue("High preset ($highY) must scale above Med ($medY)", highY > medY)
     }
 }
 

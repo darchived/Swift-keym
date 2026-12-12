@@ -621,54 +621,74 @@ class FloatingSettingsDrawerView(
         }
 
         addDivider(list)
-        addSectionHeader(list, "ANTI-RECOIL ENGINE (KEYBOARD & GAMEPAD)")
+        val activeSlot = ControlLayoutManager.getActiveRecoilSlot(context)
+        val isCtrlTab = ControlLayoutManager.isRecoilControllerTab(context)
+        val recoilMasterOn = ControlLayoutManager.isRecoilEnabled(context)
+        val mouseRecoilOn = ControlLayoutManager.isRecoilMouseEnabled(context)
+        val gpRecoilOn = ControlLayoutManager.isRecoilGamepadEnabled(context)
+
+        addSectionHeader(list, "ANTI-RECOIL (MOUSE | CONTROLLER)")
 
         addSwitchRow(
             list,
-            "Master Anti-Recoil",
-            ControlLayoutManager.isRecoilEnabled(context),
+            "Toggle Anti-Recoil ON/OFF",
+            recoilMasterOn,
             sp
         ) { checked ->
             ControlLayoutManager.setRecoilEnabled(context, checked)
             callbacks.onAimProfileUpdated()
+            refreshContent(Page.MAIN)
         }
 
-        addSwitchRow(
+        addChipSelectorRow(
             list,
-            "Keyboard & Mouse Recoil",
-            ControlLayoutManager.isRecoilMouseEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setRecoilMouseEnabled(context, checked)
-            callbacks.onAimProfileUpdated()
+            labels = arrayOf(
+                if (mouseRecoilOn) "MOUSE (ON)" else "MOUSE (OFF)",
+                if (gpRecoilOn) "CONTROLLER (ON)" else "CONTROLLER (OFF)"
+            ),
+            selectedIndex = if (isCtrlTab) 1 else 0,
+            sp = sp
+        ) { idx ->
+            ControlLayoutManager.setRecoilControllerTab(context, idx == 1)
+            refreshContent(Page.MAIN)
         }
 
-        addSwitchRow(
-            list,
-            "Gamepad / Controller Recoil",
-            ControlLayoutManager.isRecoilGamepadEnabled(context),
-            sp
-        ) { checked ->
-            ControlLayoutManager.setRecoilGamepadEnabled(context, checked)
-            callbacks.onAimProfileUpdated()
-        }
+        if (isCtrlTab) {
+            addSwitchRow(
+                list,
+                "Controller (Gamepad) Recoil",
+                gpRecoilOn,
+                sp
+            ) { checked ->
+                ControlLayoutManager.setRecoilGamepadEnabled(context, checked)
+                callbacks.onAimProfileUpdated()
+                refreshContent(Page.MAIN)
+            }
 
-        addFloatSliderRow(
-            list,
-            label = "Gamepad Recoil Strength",
-            min = 0.2f,
-            max = 2.0f,
-            step = 0.1f,
-            initial = ControlLayoutManager.getGpRecoilMult(context),
-            sp = sp,
-            format = "%.1fx"
-        ) { mult ->
-            ControlLayoutManager.setGpRecoilMult(context, mult)
+            addFloatSliderRow(
+                list,
+                label = "Controller Recoil Strength",
+                min = 0.2f,
+                max = 2.0f,
+                step = 0.1f,
+                initial = ControlLayoutManager.getGpRecoilMult(context),
+                sp = sp,
+                format = "%.1fx"
+            ) { mult ->
+                ControlLayoutManager.setGpRecoilMult(context, mult)
+            }
+        } else {
+            addSwitchRow(
+                list,
+                "Mouse Anti-Recoil",
+                mouseRecoilOn,
+                sp
+            ) { checked ->
+                ControlLayoutManager.setRecoilMouseEnabled(context, checked)
+                callbacks.onAimProfileUpdated()
+                refreshContent(Page.MAIN)
+            }
         }
-
-        addDivider(list)
-        val activeSlot = ControlLayoutManager.getActiveRecoilSlot(context)
-        addSectionHeader(list, "3-STAGE ANTI-RECOIL (SLOT G$activeSlot)")
 
         addChipSelectorRow(
             list,
@@ -704,7 +724,7 @@ class FloatingSettingsDrawerView(
         }
         addChipSelectorRow(
             list,
-            labels = arrayOf("Off (0.00)", "Low (0.15)", "Med (0.35)", "High (0.65)"),
+            labels = arrayOf("Off", "Low", "Med", "High"),
             selectedIndex = recoilPresetIdx,
             sp = sp
         ) { idx ->
@@ -796,11 +816,11 @@ class FloatingSettingsDrawerView(
             ControlLayoutManager.setAimInitialKickBoost(context, boost)
         }
 
-        // Interactive Live Recoil Test Pad
-        val testPad = RecoilTestPadView(context, activeSlot).apply {
+        // Interactive Live Recoil Test Pad (Supports BOTH Mouse & Controller R-Stick)
+        val testPad = RecoilTestPadView(context, activeSlot, isCtrlTab).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                ControlUtils.dpToPx(context, 108f).toInt()
+                ControlUtils.dpToPx(context, 118f).toInt()
             ).apply {
                 topMargin = sp
                 bottomMargin = sp
@@ -1561,19 +1581,21 @@ class FloatingSettingsDrawerView(
 
     /**
      * Interactive Live Recoil Test Pad: touch & hold inside the canvas to simulate weapon kick
-     * vs live 3-Stage compensation curve (Early 0–350ms, Mid 350–1200ms, Late 1200ms+).
+     * vs live 3-Stage compensation curve for BOTH Mouse (REL_X/REL_Y) and Controller (R-Stick ABS_RX/ABS_RY).
      */
     @SuppressLint("ClickableViewAccessibility")
     private class RecoilTestPadView(
         context: Context,
-        private val slot: Int
+        private val slot: Int,
+        private val controllerMode: Boolean
     ) : View(context) {
 
         private var isFiring = false
         private var startTimeMs = 0L
         private var dotX = 0f
         private var dotY = 0f
-        private var rawY = 0f
+        private var simStickRx = 0
+        private var simStickRy = 0
         private val trail = Path()
         private val handler = Handler(Looper.getMainLooper())
 
@@ -1590,6 +1612,15 @@ class FloatingSettingsDrawerView(
             color = 0x33FFFFFF
             strokeWidth = 1.5f
         }
+        private val stickGaugeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF232323.toInt()
+            style = Paint.Style.FILL
+        }
+        private val stickGaugeRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x55FFFFFF
+            style = Paint.Style.STROKE
+            strokeWidth = ControlUtils.dpToPx(context, 1.2f)
+        }
         private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xAAFFFFFF.toInt()
             style = Paint.Style.STROKE
@@ -1601,8 +1632,17 @@ class FloatingSettingsDrawerView(
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFA8A8A8.toInt()
-            textSize = ControlUtils.dpToPx(context, 10.5f)
+            textSize = ControlUtils.dpToPx(context, 10f)
             typeface = Typeface.DEFAULT_BOLD
+        }
+
+        private fun isModeRecoilActive(): Boolean {
+            val master = ControlLayoutManager.isRecoilEnabled(context)
+            return if (controllerMode) {
+                master && ControlLayoutManager.isRecoilGamepadEnabled(context)
+            } else {
+                master && ControlLayoutManager.isRecoilMouseEnabled(context)
+            }
         }
 
         private val simTick = object : Runnable {
@@ -1614,17 +1654,38 @@ class FloatingSettingsDrawerView(
                 val late = ControlLayoutManager.getRecoilLateY(context, slot)
                 val drift = ControlLayoutManager.getRecoilDriftX(context, slot)
                 val boost = ControlLayoutManager.getAimInitialKickBoost(context)
+                val activeComp = isModeRecoilActive()
 
                 val stageY = when {
                     elapsed <= 350L -> early * (1f + boost)
                     elapsed <= 1200L -> mid
                     else -> late
                 }
-                // Simulated upward gun kick (0.45px/tick) minus user's downward anti-recoil
-                val netClimb = 0.45f - stageY
-                dotY = (dotY - netClimb * 2.2f).coerceIn(10f, height - 10f)
-                dotX = (dotX + drift * 1.8f).coerceIn(10f, width - 10f)
-                rawY = (rawY - 0.9f).coerceAtLeast(8f)
+                if (controllerMode) {
+                    if (activeComp) {
+                        val gpMult = ControlLayoutManager.getGpRecoilMult(context)
+                        val (rx, ry) = ControlLayoutManager.computeGamepadRecoilStick(stageY, drift, gpMult)
+                        simStickRx = rx
+                        simStickRy = ry
+                        val effY = (ry / 14000f).coerceAtLeast(0f)
+                        val effX = rx / 12000f
+                        val netClimb = 0.45f - effY
+                        dotY = (dotY - netClimb * 2.2f).coerceIn(10f, height - 10f)
+                        dotX = (dotX + effX * 1.8f).coerceIn(10f, width - 10f)
+                    } else {
+                        simStickRx = 0
+                        simStickRy = 0
+                        dotY = (dotY - 0.45f * 2.2f).coerceIn(10f, height - 10f)
+                    }
+                } else {
+                    simStickRx = 0
+                    simStickRy = 0
+                    val compY = if (activeComp) stageY else 0f
+                    val compX = if (activeComp) drift else 0f
+                    val netClimb = 0.45f - compY
+                    dotY = (dotY - netClimb * 2.2f).coerceIn(10f, height - 10f)
+                    dotX = (dotX + compX * 1.8f).coerceIn(10f, width - 10f)
+                }
                 trail.lineTo(dotX, dotY)
                 invalidate()
                 handler.postDelayed(this, 16L)
@@ -1643,9 +1704,10 @@ class FloatingSettingsDrawerView(
                     parent?.requestDisallowInterceptTouchEvent(true)
                     isFiring = true
                     startTimeMs = SystemClock.uptimeMillis()
-                    dotX = width / 2f
+                    simStickRx = 0
+                    simStickRy = 0
+                    dotX = if (controllerMode) width * 0.40f else width / 2f
                     dotY = height * 0.72f
-                    rawY = dotY
                     trail.reset()
                     trail.moveTo(dotX, dotY)
                     handler.removeCallbacks(simTick)
@@ -1655,6 +1717,8 @@ class FloatingSettingsDrawerView(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     isFiring = false
+                    simStickRx = 0
+                    simStickRy = 0
                     handler.removeCallbacks(simTick)
                     parent?.requestDisallowInterceptTouchEvent(false)
                     invalidate()
@@ -1670,24 +1734,66 @@ class FloatingSettingsDrawerView(
             canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, bgPaint)
             canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, borderPaint)
 
-            val cx = width / 2f
+            val cx = if (controllerMode) width * 0.40f else width / 2f
             val cy = height * 0.72f
             canvas.drawLine(cx - 24f, cy, cx + 24f, cy, crosshairPaint)
             canvas.drawLine(cx, cy - 24f, cx, cy + 24f, crosshairPaint)
+
+            if (controllerMode) {
+                val gaugeR = (height * 0.27f).coerceIn(ControlUtils.dpToPx(context, 20f), ControlUtils.dpToPx(context, 34f))
+                val gx = width - gaugeR - ControlUtils.dpToPx(context, 16f)
+                val gy = height * 0.56f
+                canvas.drawCircle(gx, gy, gaugeR, stickGaugeBgPaint)
+                canvas.drawCircle(gx, gy, gaugeR, stickGaugeRingPaint)
+                canvas.drawLine(gx - gaugeR, gy, gx + gaugeR, gy, crosshairPaint)
+                canvas.drawLine(gx, gy - gaugeR, gx, gy + gaugeR, crosshairPaint)
+
+                val normX = (simStickRx / 24000f).coerceIn(-1f, 1f)
+                val normY = (simStickRy / 24000f).coerceIn(-1f, 1f)
+                val px = gx + normX * (gaugeR * 0.80f)
+                val py = gy + normY * (gaugeR * 0.80f)
+                canvas.drawLine(gx, gy, px, py, trailPaint)
+                canvas.drawCircle(px, py, ControlUtils.dpToPx(context, 4f), if (isFiring && simStickRy > 0) dotPaint else textPaint)
+                canvas.drawText("R-STICK", gx - ControlUtils.dpToPx(context, 18f), height - ControlUtils.dpToPx(context, 6f), textPaint)
+            }
 
             if (isFiring) {
                 canvas.drawPath(trail, trailPaint)
                 canvas.drawCircle(dotX, dotY, ControlUtils.dpToPx(context, 4.5f), dotPaint)
                 val elapsed = SystemClock.uptimeMillis() - startTimeMs
-                val stage = when {
-                    elapsed <= 350L -> "STAGE 1: EARLY"
-                    elapsed <= 1200L -> "STAGE 2: MID"
-                    else -> "STAGE 3: LATE"
+                val activeComp = isModeRecoilActive()
+                if (!activeComp) {
+                    val offLabel = if (controllerMode) "CTRL RECOIL OFF — RAW KICK" else "MOUSE RECOIL OFF — RAW KICK"
+                    canvas.drawText(offLabel, 14f, 26f, textPaint)
+                } else if (controllerMode) {
+                    val gpMult = ControlLayoutManager.getGpRecoilMult(context)
+                    val stage = when {
+                        elapsed <= 350L -> "S1"
+                        elapsed <= 1200L -> "S2"
+                        else -> "S3"
+                    }
+                    canvas.drawText(
+                        String.format(Locale.US, "CTRL G%d %s • RX:%+d RY:%+d (%.1fx)", slot, stage, simStickRx, simStickRy, gpMult),
+                        14f,
+                        26f,
+                        textPaint
+                    )
+                } else {
+                    val stage = when {
+                        elapsed <= 350L -> "S1: EARLY"
+                        elapsed <= 1200L -> "S2: MID"
+                        else -> "S3: LATE"
+                    }
+                    canvas.drawText("MOUSE G$slot • $stage (${elapsed}ms)", 14f, 26f, textPaint)
                 }
-                canvas.drawText("G$slot • $stage (${elapsed}ms)", 14f, 26f, textPaint)
             } else {
                 canvas.drawCircle(cx, cy, ControlUtils.dpToPx(context, 4f), crosshairPaint)
-                canvas.drawText("HOLD PAD TO TEST G$slot 3-STAGE RECOIL", 14f, 26f, textPaint)
+                val idlePrompt = if (controllerMode) {
+                    "TESTING (CONTROLLER) • HOLD FOR R-STICK G$slot"
+                } else {
+                    "TESTING (MOUSE) • HOLD TO TEST G$slot"
+                }
+                canvas.drawText(idlePrompt, 14f, 26f, textPaint)
             }
         }
     }

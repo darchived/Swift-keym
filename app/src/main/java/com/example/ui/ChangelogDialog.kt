@@ -59,8 +59,17 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.1.0-fixing",
+        tag = "Latest Level Camera Aiming & Controller Anti-Recoil UI",
+        items = listOf(
+            "[FIXES] Level Left-Right Turning (Fixed UP/DOWN Camera Jerks): Added horizontal swipe Y-wobble suppression, cross-axis noise gating in deadzone floor projection, and vertical edge-hold guards so swiping left-to-right never snaps the camera up or down.",
+            "[FIXES] Butter-Smooth Zero-Lag Look Response: Added dt-normalized swipe velocity with continuous inter-frame stick hold in Gamepad Aim Look and lowered mouse smoothing latency so looking around feels instant without rubber-banding.",
+            "[ADDITIONS] MOUSE | CONTROLLER Anti-Recoil Switcher & Controller Testing Pad: Added unified Toggle Anti-Recoil ON/OFF, prominent MOUSE | CONTROLLER selector, Off / Low / Med / High presets, Controller Recoil Strength, deadzone-cleared right-stick recoil compensation (ABS_RX/ABS_RY), and interactive Controller Testing Pad with live R-Stick gauge in both Main App and Cogwheel Drawer."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.1.0",
-        tag = "Latest Continuous 360° Controller Turning Fix",
+        tag = "Continuous 360° Controller Turning Fix",
         items = listOf(
             "[FIXES] Unlimited 360° Controller Turning (Fixed ~180° Bezel Stop): Added Edge-Hold Continuous Rotation to both Gamepad Aim Look and R-Pad so holding your thumb near any edge continues turning smoothly past 180° without ever forcing you to lift and re-touch.",
             "[FIXES] Eliminated 60Hz 16ms Mid-Swipe Stick Dropouts: Increased right-stick idle reset watchdog from 16ms to 48ms so 60Hz touch frames no longer snap ABS_RX/ABS_RY to zero between moves.",

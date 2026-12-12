@@ -33,7 +33,7 @@ public class ShizukuInputService extends IInputService.Stub {
     private volatile String lastPointerCaptureFocus = "unknown";
     private volatile long lastMouseActivityMs = 0L;
     private volatile long lastCaptureProbeMs = 0L;
-    private volatile float smoothingFactor = 5.0f;
+    private volatile float smoothingFactor = 2.0f;
 
     private final Object mouseLock = new Object();
     private final Object gamepadLock = new Object();

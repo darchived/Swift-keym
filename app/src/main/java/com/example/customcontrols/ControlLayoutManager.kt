@@ -1066,6 +1066,41 @@ object ControlLayoutManager {
             .apply()
     }
 
+    fun isRecoilControllerTab(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("pref_recoil_controller_tab", false)
+
+    fun setRecoilControllerTab(context: Context, controllerTab: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("pref_recoil_controller_tab", controllerTab)
+            .apply()
+    }
+
+    /**
+     * Converts 3-stage anti-recoil intensity (stageY, driftX) + Gamepad strength multiplier
+     * into 16-bit right analog stick offsets (ABS_RX, ABS_RY), ensuring even Low/Med presets
+     * cleanly clear typical controller inner deadzones.
+     */
+    fun computeGamepadRecoilStick(stageY: Float, driftX: Float, gpMult: Float): Pair<Int, Int> {
+        val cleanMult = gpMult.coerceIn(0.2f, 2.0f)
+        val stickY = if (stageY > 0.001f) {
+            val deadzoneClear = 3600f * cleanMult.coerceIn(0.65f, 1.15f)
+            kotlin.math.round(deadzoneClear + stageY * 12000f * cleanMult).toInt().coerceIn(0, 24000)
+        } else {
+            0
+        }
+        val stickX = if (kotlin.math.abs(driftX) > 0.005f) {
+            val sign = if (driftX >= 0f) 1f else -1f
+            kotlin.math.round(sign * (1200f * cleanMult.coerceIn(0.5f, 1.15f) + kotlin.math.abs(driftX) * 9000f * cleanMult))
+                .toInt()
+                .coerceIn(-24000, 24000)
+        } else {
+            0
+        }
+        return stickX to stickY
+    }
+
     fun getRecoilEarlyY(context: Context, slot: Int = getActiveRecoilSlot(context)): Float {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val key = "recoil_slot_${slot.coerceIn(1, 2)}_early_y"

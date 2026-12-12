@@ -154,7 +154,7 @@ object InputBridge {
                         } catch (_: Throwable) {
                         }
                     }
-                    val initFactor = 5.0f
+                    val initFactor = 2.0f
                     try {
                         svc.setSmoothingFactor(initFactor)
                     } catch (_: Throwable) {

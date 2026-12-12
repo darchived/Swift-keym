@@ -265,8 +265,11 @@ class OverlayService : Service() {
 
                 if (gpRecoilActive && (stageRecoilY > 0f || recoilX != 0f)) {
                     val gpMult = ControlLayoutManager.getGpRecoilMult(this@OverlayService)
-                    val gpStickY = kotlin.math.round(stageRecoilY * kickMultiplier * 4500f * gpMult).toInt().coerceIn(0, 24000)
-                    val gpStickX = kotlin.math.round(recoilX * 4500f * gpMult).toInt().coerceIn(-24000, 24000)
+                    val (gpStickX, gpStickY) = ControlLayoutManager.computeGamepadRecoilStick(
+                        stageRecoilY * kickMultiplier,
+                        recoilX,
+                        gpMult
+                    )
                     InputBridge.setGamepadRecoilOffset(gpStickX, gpStickY)
                 } else {
                     InputBridge.setGamepadRecoilOffset(0, 0)
@@ -1953,6 +1956,14 @@ class OverlayService : Service() {
         private var inertiaVelY = 0f
         private var isInertiaGliding = false
 
+        // Zero-lag Gamepad Aim velocity hold state (prevents 8ms vs 16.67ms beat stutter)
+        private var lastMoveTimeMs = 0L
+        private var gpVelX = 0f
+        private var gpVelY = 0f
+        private var gpVelTimestampMs = 0L
+        private var lastSentGpRx = 0
+        private var lastSentGpRy = 0
+
         // Quick 90/180 turn burst state
         private var quickTurnRemainingTicks = 0
         private var quickTurnPerTickDx = 0f
@@ -1981,6 +1992,12 @@ class OverlayService : Service() {
             }
             if (!edgeActive && isGamepadRightStickActive) {
                 isGamepadRightStickActive = false
+                lastSentGpRx = 0
+                lastSentGpRy = 0
+                synchronized(aimLock) {
+                    gpVelX = 0f
+                    gpVelY = 0f
+                }
                 InputBridge.sendGamepadStick(true, 0, 0)
                 clearLiveSwipeFeedback()
             }
@@ -2020,10 +2037,23 @@ class OverlayService : Service() {
                     }
 
                     if (routeToGamepad) {
-                        floatX = pendingDx
-                        floatY = pendingDy
-                        pendingDx = 0f
-                        pendingDy = 0f
+                        val velAgeMs = if (gpVelTimestampMs > 0L) (SystemClock.uptimeMillis() - gpVelTimestampMs) else 999L
+                        when {
+                            velAgeMs <= 28L -> {
+                                floatX = gpVelX
+                                floatY = gpVelY
+                            }
+                            velAgeMs <= 46L -> {
+                                floatX = gpVelX * 0.55f
+                                floatY = gpVelY * 0.55f
+                            }
+                            else -> {
+                                gpVelX = 0f
+                                gpVelY = 0f
+                                floatX = 0f
+                                floatY = 0f
+                            }
+                        }
                         touchDragging = isDragging && activePointerId != MotionEvent.INVALID_POINTER_ID
                         tx = currTouchX
                         ty = currTouchY
@@ -2077,14 +2107,24 @@ class OverlayService : Service() {
                             flushHandler.removeCallbacks(gamepadResetRunnable)
                             flushHandler.postDelayed(gamepadResetRunnable, RPadView.CENTER_RESET_DELAY_MS)
                         }
-                        isGamepadRightStickActive = true
-                        InputBridge.sendGamepadStick(true, finalRx, finalRy)
-                        updateLiveSwipeFeedback(String.format(java.util.Locale.US, "RX/RY: %+d,%+d", finalRx, finalRy))
+                        if (finalRx != 0 || finalRy != 0 || isGamepadRightStickActive) {
+                            if (!isGamepadRightStickActive || finalRx != lastSentGpRx || finalRy != lastSentGpRy) {
+                                isGamepadRightStickActive = true
+                                lastSentGpRx = finalRx
+                                lastSentGpRy = finalRy
+                                InputBridge.sendGamepadStick(true, finalRx, finalRy)
+                                updateLiveSwipeFeedback(String.format(java.util.Locale.US, "RX/RY: %+d,%+d", finalRx, finalRy))
+                            }
+                        }
                     } else if (edgeStick != null) {
-                        isGamepadRightStickActive = true
                         flushHandler.removeCallbacks(gamepadResetRunnable)
-                        InputBridge.sendGamepadStick(true, edgeStick.first, edgeStick.second)
-                        updateLiveSwipeFeedback(String.format(java.util.Locale.US, "RX/RY: %+d,%+d", edgeStick.first, edgeStick.second))
+                        if (!isGamepadRightStickActive || edgeStick.first != lastSentGpRx || edgeStick.second != lastSentGpRy) {
+                            isGamepadRightStickActive = true
+                            lastSentGpRx = edgeStick.first
+                            lastSentGpRy = edgeStick.second
+                            InputBridge.sendGamepadStick(true, edgeStick.first, edgeStick.second)
+                            updateLiveSwipeFeedback(String.format(java.util.Locale.US, "RX/RY: %+d,%+d", edgeStick.first, edgeStick.second))
+                        }
                     }
                 } else if (sendX != 0 || sendY != 0) {
                     if (!InputBridge.isPointerCaptureActive) {
@@ -2111,11 +2151,13 @@ class OverlayService : Service() {
         ): Pair<Int, Int>? {
             if (viewW <= 20 || viewH <= 20) return null
             val hEdge = ControlUtils.dpToPx(context, 44f).coerceAtMost(viewW * 0.22f)
-            val vEdge = ControlUtils.dpToPx(context, 34f).coerceAtMost(viewH * 0.22f)
+            val vEdge = ControlUtils.dpToPx(context, 20f).coerceAtMost(viewH * 0.14f)
             val scale = sens.coerceIn(0.45f, 1.5f)
             val (downSnapshotX, downSnapshotY, dirSnapshotX, dirSnapshotY) = synchronized(aimLock) {
                 floatArrayOf(swipeDownX, swipeDownY, lastSwipeDirX, lastSwipeDirY)
             }
+            val totalDx = abs(px - downSnapshotX)
+            val totalDy = abs(py - downSnapshotY)
 
             var edgeRx = 0
             if (px >= viewW - hEdge && (px > downSnapshotX + 10f || dirSnapshotX > 0f)) {
@@ -2126,13 +2168,19 @@ class OverlayService : Service() {
                 edgeRx = -((0.55f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(8000, 32767)
             }
 
+            // Guard vertical edge-hold so horizontal swiping near top/bottom never jerks UP/DOWN
             var edgeRy = 0
-            if (py >= viewH - vEdge && (py > downSnapshotY + 10f || dirSnapshotY > 0f)) {
-                val depth = ((py - (viewH - vEdge)) / vEdge).coerceIn(0.25f, 1.0f)
-                edgeRy = ((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
-            } else if (py <= vEdge && (py < downSnapshotY - 10f || dirSnapshotY < 0f)) {
-                val depth = ((vEdge - py) / vEdge).coerceIn(0.25f, 1.0f)
-                edgeRy = -((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
+            val verticalGesture = totalDy > totalDx * 1.35f &&
+                abs(dirSnapshotY) > abs(dirSnapshotX) * 1.35f &&
+                totalDy > ControlUtils.dpToPx(context, 18f)
+            if (verticalGesture) {
+                if (py >= viewH - vEdge && (py > downSnapshotY + 10f || dirSnapshotY > 0f)) {
+                    val depth = ((py - (viewH - vEdge)) / vEdge).coerceIn(0.25f, 1.0f)
+                    edgeRy = ((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
+                } else if (py <= vEdge && (py < downSnapshotY - 10f || dirSnapshotY < 0f)) {
+                    val depth = ((vEdge - py) / vEdge).coerceIn(0.25f, 1.0f)
+                    edgeRy = -((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
+                }
             }
 
             return if (edgeRx != 0 || edgeRy != 0) edgeRx to edgeRy else null
@@ -2211,6 +2259,10 @@ class OverlayService : Service() {
                 inertiaVelX = 0f
                 inertiaVelY = 0f
                 isInertiaGliding = false
+                lastMoveTimeMs = 0L
+                gpVelX = 0f
+                gpVelY = 0f
+                gpVelTimestampMs = 0L
                 quickTurnRemainingTicks = 0
                 quickTurnPerTickDx = 0f
                 thumbDownDragAccumulator = 0f
@@ -2221,6 +2273,8 @@ class OverlayService : Service() {
             flushHandler.removeCallbacks(gamepadResetRunnable)
             if (isGamepadRightStickActive) {
                 isGamepadRightStickActive = false
+                lastSentGpRx = 0
+                lastSentGpRy = 0
                 InputBridge.sendGamepadStick(true, 0, 0)
             }
             clearLiveSwipeFeedback()
@@ -2367,6 +2421,10 @@ class OverlayService : Service() {
                             inertiaVelX = 0f
                             inertiaVelY = 0f
                             isInertiaGliding = false
+                            lastMoveTimeMs = event.eventTime
+                            gpVelX = 0f
+                            gpVelY = 0f
+                            gpVelTimestampMs = 0L
                             thumbDownDragAccumulator = 0f
                         }
                     }
@@ -2399,11 +2457,18 @@ class OverlayService : Service() {
                                 swipeDownY = py
                                 lastSwipeDirX = 0f
                                 lastSwipeDirY = 0f
+                                prevRawMoveX = 0f
+                                prevRawMoveY = 0f
+                                hasPrevMoveSample = false
                                 smoothedVelX = 0f
                                 smoothedVelY = 0f
                                 inertiaVelX = 0f
                                 inertiaVelY = 0f
                                 isInertiaGliding = false
+                                lastMoveTimeMs = event.eventTime
+                                gpVelX = 0f
+                                gpVelY = 0f
+                                gpVelTimestampMs = 0L
                                 thumbDownDragAccumulator = 0f
                             }
                         }
@@ -2426,16 +2491,24 @@ class OverlayService : Service() {
                         isDragging = true
                         lastX = currX
                         lastY = currY
+                        synchronized(aimLock) {
+                            lastMoveTimeMs = event.eventTime
+                        }
                         startFlushLoop()
                         return true
                     }
 
-                    val dx = currX - lastX
-                    val dy = currY - lastY
+                    val rawDx = currX - lastX
+                    val rawDy = currY - lastY
                     lastX = currX
                     lastY = currY
-                    val maxStep = screenWidthPx * 0.45f
-                    if ((dx != 0f || dy != 0f) && hypot(dx.toDouble(), dy.toDouble()) < maxStep) {
+                    val maxStep = screenWidthPx * 0.65f
+                    if ((rawDx != 0f || rawDy != 0f) && hypot(rawDx.toDouble(), rawDy.toDouble()) < maxStep) {
+                        val recentHoriz = synchronized(aimLock) {
+                            abs(lastSwipeDirX) > abs(lastSwipeDirY) * 1.6f
+                        }
+                        val (dx, dy) = RPadView.suppressHorizontalSwipeWobble(rawDx, rawDy, recentHoriz)
+
                         var moveX = dx * sensX
                         var moveY = dy * sensY
 
@@ -2480,18 +2553,35 @@ class OverlayService : Service() {
                         moveY *= velocityFactor
 
                         synchronized(aimLock) {
+                            val dtMs = if (lastMoveTimeMs > 0L) {
+                                (event.eventTime - lastMoveTimeMs).toFloat().coerceIn(4f, 45f)
+                            } else {
+                                16.67f
+                            }
+                            lastMoveTimeMs = event.eventTime
                             if (abs(dx) > 0.25f) lastSwipeDirX = dx
                             if (abs(dy) > 0.25f) lastSwipeDirY = dy
-                            val filteredDx = if (hasPrevMoveSample) prevRawMoveX * 0.35f + moveX * 0.65f else moveX
-                            val filteredDy = if (hasPrevMoveSample) prevRawMoveY * 0.35f + moveY * 0.65f else moveY
-                            prevRawMoveX = moveX
-                            prevRawMoveY = moveY
-                            hasPrevMoveSample = true
 
-                            pendingDx += filteredDx
-                            pendingDy += filteredDy
-                            smoothedVelX = smoothedVelX * 0.55f + filteredDx * 0.45f
-                            smoothedVelY = smoothedVelY * 0.55f + filteredDy * 0.45f
+                            if (isGamepadAimEnabled) {
+                                val dtScale = (16.67f / dtMs).coerceIn(0.45f, 2.2f)
+                                val velX = moveX * dtScale
+                                val velY = moveY * dtScale
+                                gpVelX = if (hasPrevMoveSample) gpVelX * 0.22f + velX * 0.78f else velX
+                                gpVelY = if (hasPrevMoveSample) gpVelY * 0.22f + velY * 0.78f else velY
+                                gpVelTimestampMs = SystemClock.uptimeMillis()
+                                hasPrevMoveSample = true
+                            } else {
+                                val filteredDx = if (hasPrevMoveSample) prevRawMoveX * 0.15f + moveX * 0.85f else moveX
+                                val filteredDy = if (hasPrevMoveSample) prevRawMoveY * 0.15f + moveY * 0.85f else moveY
+                                prevRawMoveX = moveX
+                                prevRawMoveY = moveY
+                                hasPrevMoveSample = true
+
+                                pendingDx += filteredDx
+                                pendingDy += filteredDy
+                                smoothedVelX = smoothedVelX * 0.45f + filteredDx * 0.55f
+                                smoothedVelY = smoothedVelY * 0.45f + filteredDy * 0.55f
+                            }
                         }
                         startFlushLoop()
                     } else if (isGamepadAimEnabled && isDragging) {
@@ -2532,11 +2622,17 @@ class OverlayService : Service() {
                                 prevRawMoveX = 0f
                                 prevRawMoveY = 0f
                                 hasPrevMoveSample = false
+                                lastMoveTimeMs = event.eventTime
+                                gpVelX = 0f
+                                gpVelY = 0f
+                                gpVelTimestampMs = 0L
                                 smoothedVelX = 0f
                                 smoothedVelY = 0f
                             }
                             if (isGamepadRightStickActive) {
                                 isGamepadRightStickActive = false
+                                lastSentGpRx = 0
+                                lastSentGpRy = 0
                                 InputBridge.sendGamepadStick(true, 0, 0)
                             }
                         } else {
@@ -2570,6 +2666,10 @@ class OverlayService : Service() {
                 hasPrevMoveSample = false
                 lastSwipeDirX = 0f
                 lastSwipeDirY = 0f
+                lastMoveTimeMs = 0L
+                gpVelX = 0f
+                gpVelY = 0f
+                gpVelTimestampMs = 0L
             }
 
             val inertia = ControlLayoutManager.getAimInertia(context)
@@ -2595,6 +2695,8 @@ class OverlayService : Service() {
                 flushHandler.removeCallbacks(gamepadResetRunnable)
                 if (isGamepadRightStickActive) {
                     isGamepadRightStickActive = false
+                    lastSentGpRx = 0
+                    lastSentGpRy = 0
                     InputBridge.sendGamepadStick(true, 0, 0)
                 }
                 clearLiveSwipeFeedback()

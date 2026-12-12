@@ -76,10 +76,18 @@ class RPadView(
     private val resizeHandleSizePx = ControlUtils.dpToPx(context, 30f)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isStickActive = false
+    private var lastMoveTimeMs = 0L
+    private var smoothDx = 0f
+    private var smoothDy = 0f
+    private var hasSmoothSample = false
+    private var lastSentRx = 0
+    private var lastSentRy = 0
 
     private val centerResetRunnable = Runnable {
         if (!isEdgeHolding && isStickActive) {
             isStickActive = false
+            lastSentRx = 0
+            lastSentRy = 0
             onRightStickDelta?.invoke(0, 0)
         }
     }
@@ -95,6 +103,8 @@ class RPadView(
             if (edgeStick != null) {
                 isEdgeHolding = true
                 isStickActive = true
+                lastSentRx = edgeStick.first
+                lastSentRy = edgeStick.second
                 mainHandler.removeCallbacks(centerResetRunnable)
                 onRightStickDelta?.invoke(edgeStick.first, edgeStick.second)
                 mainHandler.postDelayed(this, EDGE_HOLD_TICK_MS)
@@ -161,6 +171,15 @@ class RPadView(
         }
     }
 
+    private fun dispatchStickIfChanged(rx: Int, ry: Int) {
+        if (!isStickActive || rx != lastSentRx || ry != lastSentRy) {
+            isStickActive = true
+            lastSentRx = rx
+            lastSentRy = ry
+            onRightStickDelta?.invoke(rx, ry)
+        }
+    }
+
     fun resetRightStickImmediate() {
         mainHandler.removeCallbacks(centerResetRunnable)
         mainHandler.removeCallbacks(edgeHoldRunnable)
@@ -171,8 +190,14 @@ class RPadView(
         isMovingPad = false
         lastSwipeDirX = 0f
         lastSwipeDirY = 0f
+        lastMoveTimeMs = 0L
+        smoothDx = 0f
+        smoothDy = 0f
+        hasSmoothSample = false
         if (isStickActive) {
             isStickActive = false
+            lastSentRx = 0
+            lastSentRy = 0
             onRightStickDelta?.invoke(0, 0)
         }
     }
@@ -335,11 +360,13 @@ class RPadView(
             ControlUtils.dpToPx(context, 18f),
             ControlUtils.dpToPx(context, 40f)
         )
-        val vEdge = (h * 0.18f).coerceIn(
-            ControlUtils.dpToPx(context, 16f),
-            ControlUtils.dpToPx(context, 36f)
+        val vEdge = (h * 0.12f).coerceIn(
+            ControlUtils.dpToPx(context, 12f),
+            ControlUtils.dpToPx(context, 22f)
         )
         val scale = (sens / 1.0f).coerceIn(0.45f, 1.5f)
+        val totalDx = abs(px - downX)
+        val totalDy = abs(py - downY)
 
         var edgeRx = 0
         if (px >= w - hEdge && (px > downX + 10f || lastSwipeDirX > 0f)) {
@@ -350,13 +377,20 @@ class RPadView(
             edgeRx = -((0.55f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(8000, 32767)
         }
 
+        // Only engage vertical edge-hold when the swipe itself is genuinely vertical,
+        // so horizontal left-right turning near upper/lower screen bands never snaps UP/DOWN.
         var edgeRy = 0
-        if (py >= h - vEdge && (py > downY + 10f || lastSwipeDirY > 0f)) {
-            val depth = ((py - (h - vEdge)) / vEdge).coerceIn(0.25f, 1.0f)
-            edgeRy = ((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
-        } else if (py <= vEdge && (py < downY - 10f || lastSwipeDirY < 0f)) {
-            val depth = ((vEdge - py) / vEdge).coerceIn(0.25f, 1.0f)
-            edgeRy = -((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
+        val verticalGesture = totalDy > totalDx * 1.35f &&
+            abs(lastSwipeDirY) > abs(lastSwipeDirX) * 1.35f &&
+            totalDy > ControlUtils.dpToPx(context, 18f)
+        if (verticalGesture) {
+            if (py >= h - vEdge && (py > downY + 10f || lastSwipeDirY > 0f)) {
+                val depth = ((py - (h - vEdge)) / vEdge).coerceIn(0.25f, 1.0f)
+                edgeRy = ((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
+            } else if (py <= vEdge && (py < downY - 10f || lastSwipeDirY < 0f)) {
+                val depth = ((vEdge - py) / vEdge).coerceIn(0.25f, 1.0f)
+                edgeRy = -((0.45f + 0.45f * depth) * 32767f * scale).roundToInt().coerceIn(7000, 32767)
+            }
         }
 
         return if (edgeRx != 0 || edgeRy != 0) edgeRx to edgeRy else null
@@ -379,6 +413,10 @@ class RPadView(
                     currTouchY = downY
                     lastSwipeDirX = 0f
                     lastSwipeDirY = 0f
+                    lastMoveTimeMs = event.eventTime
+                    smoothDx = 0f
+                    smoothDy = 0f
+                    hasSmoothSample = false
                     isDragging = false
                     isEdgeHolding = false
                     mainHandler.removeCallbacks(centerResetRunnable)
@@ -402,6 +440,10 @@ class RPadView(
                         lastY = downY
                         currTouchX = downX
                         currTouchY = downY
+                        lastMoveTimeMs = event.eventTime
+                        smoothDx = 0f
+                        smoothDy = 0f
+                        hasSmoothSample = false
                         isDragging = false
                         isEdgeHolding = false
                     }
@@ -420,20 +462,40 @@ class RPadView(
                     isDragging = true
                     lastX = currX
                     lastY = currY
+                    lastMoveTimeMs = event.eventTime
                     return true
                 }
 
-                val dx = currX - lastX
-                val dy = currY - lastY
+                val rawDx = currX - lastX
+                val rawDy = currY - lastY
                 lastX = currX
                 lastY = currY
 
-                if (abs(dx) > 0.25f) lastSwipeDirX = dx
-                if (abs(dy) > 0.25f) lastSwipeDirY = dy
+                val dtMs = if (lastMoveTimeMs > 0L) {
+                    (event.eventTime - lastMoveTimeMs).toFloat().coerceIn(4f, 45f)
+                } else {
+                    16.67f
+                }
+                lastMoveTimeMs = event.eventTime
+                val dtScale = (16.67f / dtMs).coerceIn(0.45f, 2.2f)
+                val normDx = rawDx * dtScale
+                val normDy = rawDy * dtScale
+
+                val recentHoriz = abs(lastSwipeDirX) > abs(lastSwipeDirY) * 1.6f
+                val (cleanDx, cleanDy) = suppressHorizontalSwipeWobble(normDx, normDy, recentHoriz)
+
+                if (abs(cleanDx) > 0.25f) lastSwipeDirX = cleanDx
+                if (abs(cleanDy) > 0.25f) lastSwipeDirY = cleanDy
+
+                val filtDx = if (hasSmoothSample) smoothDx * 0.22f + cleanDx * 0.78f else cleanDx
+                val filtDy = if (hasSmoothSample) smoothDy * 0.22f + cleanDy * 0.78f else cleanDy
+                smoothDx = filtDx
+                smoothDy = filtDy
+                hasSmoothSample = true
 
                 val edgeStick = computeEdgeHoldStick(currX, currY, sens)
-                if (dx != 0f || dy != 0f) {
-                    val rawMapped = mapDeltaToRightStick16(dx, dy, sens)
+                if (filtDx != 0f || filtDy != 0f) {
+                    val rawMapped = mapDeltaToRightStick16(filtDx, filtDy, sens)
                     val boosted = applyDeadzoneFloor(rawMapped.first, rawMapped.second)
                     val finalRx: Int
                     val finalRy: Int
@@ -460,14 +522,14 @@ class RPadView(
                         mainHandler.removeCallbacks(centerResetRunnable)
                         mainHandler.postDelayed(centerResetRunnable, CENTER_RESET_DELAY_MS)
                     }
-                    isStickActive = true
-                    onRightStickDelta?.invoke(finalRx, finalRy)
+                    if (finalRx != 0 || finalRy != 0 || isStickActive) {
+                        dispatchStickIfChanged(finalRx, finalRy)
+                    }
                 } else if (edgeStick != null) {
                     isEdgeHolding = true
-                    isStickActive = true
                     mainHandler.removeCallbacks(centerResetRunnable)
                     mainHandler.removeCallbacks(edgeHoldRunnable)
-                    onRightStickDelta?.invoke(edgeStick.first, edgeStick.second)
+                    dispatchStickIfChanged(edgeStick.first, edgeStick.second)
                     mainHandler.postDelayed(edgeHoldRunnable, EDGE_HOLD_TICK_MS)
                 } else if (isEdgeHolding) {
                     isEdgeHolding = false
@@ -505,6 +567,10 @@ class RPadView(
                         lastY = downY
                         currTouchX = downX
                         currTouchY = downY
+                        lastMoveTimeMs = event.eventTime
+                        smoothDx = 0f
+                        smoothDy = 0f
+                        hasSmoothSample = false
                         isDragging = false
                     } else {
                         resetRightStickImmediate()
@@ -528,6 +594,27 @@ class RPadView(
         const val DEFAULT_GAMEPAD_DEADZONE_FLOOR = 4600
 
         /**
+         * Eliminates accidental ±1px vertical thumb arc wobble during horizontal left-right turning,
+         * preventing deadzone floor projection from jerking the camera UP then DOWN.
+         */
+        @JvmStatic
+        fun suppressHorizontalSwipeWobble(
+            dx: Float,
+            dy: Float,
+            recentHorizontal: Boolean = false
+        ): Pair<Float, Float> {
+            val adx = abs(dx)
+            val ady = abs(dy)
+            if (adx >= 0.35f && ady < 1.50f && adx >= ady * 2.2f) {
+                return dx to 0f
+            }
+            if (recentHorizontal && adx < 0.80f && ady < 1.35f) {
+                return dx to 0f
+            }
+            return dx to dy
+        }
+
+        /**
          * Maps relative finger displacement (dx, dy) in pixels scaled by rPadSensitivity
          * onto Linux signed 16-bit gamepad axis range [-32768, 32767].
          */
@@ -539,8 +626,8 @@ class RPadView(
         }
 
         /**
-         * Radially lifts any non-zero right-stick vector past typical controller deadzones
-         * (~12-15% of 32767) while preserving direction and smooth scaling up to 32767.
+         * Radially lifts intentional right-stick vectors past controller deadzones (~12-15%)
+         * while rejecting sub-threshold micro-tremor and tiny cross-axis Y wobble.
          */
         @JvmStatic
         fun applyDeadzoneFloor(
@@ -549,17 +636,25 @@ class RPadView(
             minFloor: Int = DEFAULT_GAMEPAD_DEADZONE_FLOOR
         ): Pair<Int, Int> {
             if (rx == 0 && ry == 0) return 0 to 0
+            // Suppress sub-0.2px micro-tremor so turning stops cleanly without UP/DOWN snap
+            if (abs(rx) < 350 && abs(ry) < 350) return 0 to 0
+
+            // Zero tiny accidental cross-axis wobble when one axis is strongly dominant
+            val cleanRy = if (abs(rx) >= abs(ry) * 4 && abs(ry) <= 1200) 0 else ry
+            val cleanRx = if (abs(ry) >= abs(rx) * 4 && abs(rx) <= 1200) 0 else rx
+            if (cleanRx == 0 && cleanRy == 0) return 0 to 0
+
             val floor = minFloor.coerceIn(0, 12000)
             if (floor == 0) {
-                return rx.coerceIn(-32768, 32767) to ry.coerceIn(-32768, 32767)
+                return cleanRx.coerceIn(-32768, 32767) to cleanRy.coerceIn(-32768, 32767)
             }
-            val mag = hypot(rx.toDouble(), ry.toDouble())
+            val mag = hypot(cleanRx.toDouble(), cleanRy.toDouble())
             if (mag < 1.0) return 0 to 0
             val clampedMag = mag.coerceAtMost(32767.0)
             val boostedMag = floor + (clampedMag / 32767.0) * (32767.0 - floor)
             val ratio = boostedMag / mag
-            val outX = (rx * ratio).roundToInt().coerceIn(-32768, 32767)
-            val outY = (ry * ratio).roundToInt().coerceIn(-32768, 32767)
+            val outX = (cleanRx * ratio).roundToInt().coerceIn(-32768, 32767)
+            val outY = (cleanRy * ratio).roundToInt().coerceIn(-32768, 32767)
             return outX to outY
         }
     }
