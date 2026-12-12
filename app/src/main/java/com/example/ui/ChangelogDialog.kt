@@ -59,6 +59,16 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.1.0",
+        tag = "Latest Continuous 360° Controller Turning Fix",
+        items = listOf(
+            "[FIXES] Unlimited 360° Controller Turning (Fixed ~180° Bezel Stop): Added Edge-Hold Continuous Rotation to both Gamepad Aim Look and R-Pad so holding your thumb near any edge continues turning smoothly past 180° without ever forcing you to lift and re-touch.",
+            "[FIXES] Eliminated 60Hz 16ms Mid-Swipe Stick Dropouts: Increased right-stick idle reset watchdog from 16ms to 48ms so 60Hz touch frames no longer snap ABS_RX/ABS_RY to zero between moves.",
+            "[FIXES] Controller Deadzone Compensation & Slow-Turn Fix: Added radial deadzone floor compensation (applyDeadzoneFloor) and removed sticky micro-slowdown clamping in Gamepad Aim mode so slow/steady turns always clear game deadzones smoothly.",
+            "[FIXES] Edge Back-Gesture & Multi-Touch Recovery: Added Android API 29+ System Gesture Exclusion Rects on AimSwipeZoneView, R-Pad, and Virtual Joysticks to stop system back gestures from cancelling turns at the screen edge, plus automatic pointer recovery on multi-touch transitions."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.0.7-new",
         tag = "Latest Anti-Recoil Engine & Aim Assist Removed",
         items = listOf(

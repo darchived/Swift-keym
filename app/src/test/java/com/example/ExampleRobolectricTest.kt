@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.0.7-new • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.1.0 • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -772,6 +772,115 @@ class ExampleRobolectricTest {
 
         ControlLayoutManager.setVirtualMousePadEnabled(context, false)
         assertFalse(ControlLayoutManager.isVirtualMousePadEnabled(context))
+    }
+
+    @Test
+    fun `rpad deadzone floor boosts slow swipes past controller deadzones while preserving zero and clamping`() {
+        assertEquals(0 to 0, com.example.overlay.RPadView.applyDeadzoneFloor(0, 0))
+
+        // Slow 1px-level right-stick output (1350) would stall inside FPS deadzones (~4000);
+        // applyDeadzoneFloor lifts it cleanly above floor while keeping direction & smooth scaling.
+        val slow = com.example.overlay.RPadView.applyDeadzoneFloor(1350, 0)
+        assertTrue("Slow turn should clear deadzone floor: ${slow.first}", slow.first >= 4600 && slow.first < 10000)
+        assertEquals(0, slow.second)
+
+        val maxed = com.example.overlay.RPadView.applyDeadzoneFloor(32767, -32768)
+        assertTrue(maxed.first in 1..32767)
+        assertTrue(maxed.second in -32768..-1)
+    }
+
+    @Test
+    fun `rpad sustains continuous turning past 16ms frame gap and at screen edge without retouch`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setRPadSensitivity(context, 1.0f)
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(400, 300)
+        val pad = com.example.overlay.RPadView(context, wm, params)
+        pad.layout(0, 0, 400, 300)
+        pad.isEditMode = false
+
+        val events = mutableListOf<Pair<Int, Int>>()
+        pad.onRightStickDelta = { rx, ry -> events.add(rx to ry) }
+
+        // Start in left-center and swipe all the way into the right border (simulating ~180 deg turn to bezel)
+        val down = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, 120f, 150f, 0)
+        pad.dispatchTouchEvent(down)
+        down.recycle()
+
+        val slop = MotionEvent.obtain(0L, 18L, MotionEvent.ACTION_MOVE, 126f, 150f, 0)
+        pad.dispatchTouchEvent(slop)
+        slop.recycle()
+
+        val swipeMid = MotionEvent.obtain(0L, 34L, MotionEvent.ACTION_MOVE, 240f, 150f, 0)
+        pad.dispatchTouchEvent(swipeMid)
+        swipeMid.recycle()
+
+        // 20ms later (>16ms 60Hz interval) — must NOT have prematurely zeroed!
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertTrue("Stick must stay active past 16ms frame interval", events.last().first > 0)
+
+        // Slide into right border (385 >= 400 - hEdge) and stop moving finger while holding
+        val swipeEdge = MotionEvent.obtain(0L, 54L, MotionEvent.ACTION_MOVE, 388f, 150f, 0)
+        pad.dispatchTouchEvent(swipeEdge)
+        swipeEdge.recycle()
+        events.clear()
+
+        // Advance 100ms while finger remains held at right edge without moving -> continuous right turn persists!
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertTrue("Edge-hold must emit continuous turn ticks without lifting finger", events.size >= 3)
+        assertTrue("All edge-hold ticks must keep turning right (> 0)", events.all { it.first >= 8000 })
+
+        // Lift finger -> immediate clean zero reset
+        val up = MotionEvent.obtain(0L, 160L, MotionEvent.ACTION_UP, 388f, 150f, 0)
+        pad.dispatchTouchEvent(up)
+        up.recycle()
+        assertEquals(0 to 0, events.last())
+    }
+
+    @Test
+    fun `rpad recovers pointer seamlessly on multi-touch pointer up instead of freezing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ControlLayoutManager.setRPadSensitivity(context, 1.0f)
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(400, 300)
+        val pad = com.example.overlay.RPadView(context, wm, params)
+        pad.layout(0, 0, 400, 300)
+        pad.isEditMode = false
+
+        val events = mutableListOf<Pair<Int, Int>>()
+        pad.onRightStickDelta = { rx, ry -> events.add(rx to ry) }
+
+        val p0Props = MotionEvent.PointerProperties().apply { id = 0 }
+        val p0Coords = MotionEvent.PointerCoords().apply { x = 150f; y = 150f }
+        val p1Props = MotionEvent.PointerProperties().apply { id = 1 }
+        val p1Coords = MotionEvent.PointerCoords().apply { x = 200f; y = 150f }
+
+        val down0 = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, 1, arrayOf(p0Props), arrayOf(p0Coords), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        pad.dispatchTouchEvent(down0)
+        down0.recycle()
+
+        val down1 = MotionEvent.obtain(0L, 15L, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, arrayOf(p0Props, p1Props), arrayOf(p0Coords, p1Coords), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        pad.dispatchTouchEvent(down1)
+        down1.recycle()
+
+        // Lift pointer 0 while pointer 1 stays down
+        val up0 = MotionEvent.obtain(0L, 20L, MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, arrayOf(p0Props, p1Props), arrayOf(p0Coords, p1Coords), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        pad.dispatchTouchEvent(up0)
+        up0.recycle()
+
+        events.clear()
+        // Remaining pointer 1 moves past 3px slop and then swipes right -> must keep turning!
+        val p1Move1 = MotionEvent.PointerCoords().apply { x = 205f; y = 150f }
+        val m1 = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_MOVE, 1, arrayOf(p1Props), arrayOf(p1Move1), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        pad.dispatchTouchEvent(m1)
+        m1.recycle()
+
+        val p1Move2 = MotionEvent.PointerCoords().apply { x = 225f; y = 150f }
+        val m2 = MotionEvent.obtain(0L, 46L, MotionEvent.ACTION_MOVE, 1, arrayOf(p1Props), arrayOf(p1Move2), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        pad.dispatchTouchEvent(m2)
+        m2.recycle()
+
+        assertTrue("Remaining pointer must continue turning after pointer handoff", events.any { it.first > 0 })
     }
 }
 

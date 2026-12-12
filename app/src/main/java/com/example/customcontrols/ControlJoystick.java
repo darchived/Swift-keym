@@ -4,9 +4,13 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
+import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+
+import java.util.Collections;
 
 import com.example.customcontrols.utils.ControlUtils;
 import com.example.input.InputBridge;
@@ -127,6 +131,25 @@ public class ControlJoystick extends View implements ControlInterface {
         if (!isTracking && !sprintLocked) {
             knobX = originX;
             knobY = originY;
+        }
+        updateSystemGestureExclusion(w, h);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (changed) {
+            updateSystemGestureExclusion(right - left, bottom - top);
+        }
+    }
+
+    private void updateSystemGestureExclusion(int w, int h) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || w <= 0 || h <= 0) return;
+        try {
+            int maxBandH = Math.min(h, Math.round(ControlUtils.dpToPx(getContext(), 196f)));
+            int topY = Math.max(0, (h - maxBandH) / 2);
+            setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, topY, w, topY + maxBandH)));
+        } catch (Throwable ignored) {
         }
     }
 
@@ -266,8 +289,14 @@ public class ControlJoystick extends View implements ControlInterface {
             }
 
             case MotionEvent.ACTION_MOVE: {
-                if (isTracking && activePointerId != MotionEvent.INVALID_POINTER_ID) {
-                    int idx = event.findPointerIndex(activePointerId);
+                if (isTracking) {
+                    int idx = (activePointerId != MotionEvent.INVALID_POINTER_ID)
+                            ? event.findPointerIndex(activePointerId)
+                            : -1;
+                    if (idx < 0 && event.getPointerCount() > 0) {
+                        activePointerId = event.getPointerId(0);
+                        idx = 0;
+                    }
                     if (idx >= 0) {
                         updateStickPosition(event.getX(idx), event.getY(idx), radius);
                         invalidate();
