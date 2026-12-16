@@ -36,6 +36,7 @@ public class ShizukuInputService extends IInputService.Stub {
     private volatile float smoothingFactor = 2.0f;
 
     private final Object mouseLock = new Object();
+    private final Object kbdLock = new Object();
     private final Object gamepadLock = new Object();
     private final Set<Integer> activeGamepadButtons = Collections.synchronizedSet(new HashSet<>());
     private volatile int rawGpLx = 0;
@@ -111,6 +112,58 @@ public class ShizukuInputService extends IInputService.Stub {
         }
     }
 
+    private int ensureMouseFdLocked() {
+        if (uinputMouseFd < 0) {
+            int fd = UinputBridge.openMouseDevice();
+            if (fd >= 0) {
+                uinputMouseFd = fd;
+                Log.i(TAG, "Lazy-opened Virtual Mouse /dev/uinput (fd=" + fd + ")");
+            }
+        }
+        return uinputMouseFd;
+    }
+
+    private int reopenMouseFdLocked() {
+        if (uinputMouseFd >= 0) {
+            UinputBridge.closeDevice(uinputMouseFd);
+            uinputMouseFd = -1;
+        }
+        int fd = UinputBridge.openMouseDevice();
+        if (fd >= 0) {
+            uinputMouseFd = fd;
+            Log.i(TAG, "Reopened Virtual Mouse /dev/uinput (fd=" + fd + ")");
+        } else {
+            uinputMouseFd = -1;
+        }
+        return uinputMouseFd;
+    }
+
+    private int ensureKbdFdLocked() {
+        if (uinputKbdFd < 0) {
+            int fd = UinputBridge.openKeyboardDevice();
+            if (fd >= 0) {
+                uinputKbdFd = fd;
+                Log.i(TAG, "Lazy-opened Virtual Keyboard /dev/uinput (fd=" + fd + ")");
+            }
+        }
+        return uinputKbdFd;
+    }
+
+    private int reopenKbdFdLocked() {
+        if (uinputKbdFd >= 0) {
+            UinputBridge.closeDevice(uinputKbdFd);
+            uinputKbdFd = -1;
+        }
+        int fd = UinputBridge.openKeyboardDevice();
+        if (fd >= 0) {
+            uinputKbdFd = fd;
+            Log.i(TAG, "Reopened Virtual Keyboard /dev/uinput (fd=" + fd + ")");
+        } else {
+            uinputKbdFd = -1;
+        }
+        return uinputKbdFd;
+    }
+
     private int ensureGamepadFdLocked() {
         if (uinputGamepadFd < 0) {
             int fd = UinputBridge.openGamepadDevice();
@@ -137,9 +190,18 @@ public class ShizukuInputService extends IInputService.Stub {
         }
 
         // Primary backend: Linux /dev/uinput dedicated Virtual Keyboard device
-        if (uinputKbdFd >= 0 && UinputBridge.toLinuxKeyCode(keyCode) > 0) {
-            if (UinputBridge.injectKey(uinputKbdFd, keyCode, down)) {
-                return;
+        if (UinputBridge.toLinuxKeyCode(keyCode) > 0) {
+            synchronized (kbdLock) {
+                int fd = ensureKbdFdLocked();
+                if (fd >= 0) {
+                    if (UinputBridge.injectKey(fd, keyCode, down)) {
+                        return;
+                    }
+                    fd = reopenKbdFdLocked();
+                    if (fd >= 0 && UinputBridge.injectKey(fd, keyCode, down)) {
+                        return;
+                    }
+                }
             }
         }
 
@@ -183,21 +245,48 @@ public class ShizukuInputService extends IInputService.Stub {
 
     @Override
     public void injectMouseButton(int button, boolean down) {
+        if (button == 0) return;
         synchronized (mouseLock) {
             int prevState = mouseButtonState;
-            if (down) {
-                if ((prevState & button) != 0) return;
-                mouseButtonState = prevState | button;
-            } else {
-                if ((prevState & button) == 0) return;
-                mouseButtonState = prevState & ~button;
+            if (down && (prevState & button) != 0) {
+                return;
+            }
+            if (!down && (prevState & button) == 0) {
+                return;
             }
 
-            if (uinputMouseFd >= 0) {
-                UinputBridge.injectMouseButton(uinputMouseFd, button, down);
-                lastMouseActivityMs = SystemClock.uptimeMillis();
+            int fd = ensureMouseFdLocked();
+            if (fd < 0) {
+                if (!down) {
+                    mouseButtonState = prevState & ~button;
+                }
+                return;
+            }
+
+            boolean ok = UinputBridge.injectMouseButton(fd, button, down);
+            if (!ok) {
+                fd = reopenMouseFdLocked();
+                if (fd >= 0) {
+                    ok = UinputBridge.injectMouseButton(fd, button, down);
+                }
+            }
+
+            if (down) {
+                if (ok) {
+                    mouseButtonState = prevState | button;
+                    lastMouseActivityMs = SystemClock.uptimeMillis();
+                }
+            } else {
+                mouseButtonState = prevState & ~button;
+                if (ok) {
+                    lastMouseActivityMs = SystemClock.uptimeMillis();
+                }
             }
         }
+    }
+
+    public int getMouseButtonState() {
+        return mouseButtonState;
     }
 
     @Override
@@ -248,10 +337,12 @@ public class ShizukuInputService extends IInputService.Stub {
         }
 
         synchronized (mouseLock) {
+            int fd = ensureMouseFdLocked();
             if (!pointerCaptureActive) {
                 injectPointerCaptureLocked(true);
+                fd = uinputMouseFd;
             }
-            if (uinputMouseFd >= 0) {
+            if (fd >= 0) {
                 float[] step = computeNanoTimeVelocityStep(dx, dy, System.nanoTime());
                 uinputRelAccX += step[0];
                 uinputRelAccY += step[1];
@@ -260,8 +351,16 @@ public class ShizukuInputService extends IInputService.Stub {
                 uinputRelAccX -= ix;
                 uinputRelAccY -= iy;
                 if (ix == 0 && iy == 0) return;
-                UinputBridge.injectMouseMove(uinputMouseFd, ix, iy);
-                lastMouseActivityMs = SystemClock.uptimeMillis();
+                boolean ok = UinputBridge.injectMouseMove(fd, ix, iy);
+                if (!ok) {
+                    fd = reopenMouseFdLocked();
+                    if (fd >= 0) {
+                        ok = UinputBridge.injectMouseMove(fd, ix, iy);
+                    }
+                }
+                if (ok) {
+                    lastMouseActivityMs = SystemClock.uptimeMillis();
+                }
             }
         }
     }
@@ -269,12 +368,21 @@ public class ShizukuInputService extends IInputService.Stub {
     @Override
     public void injectMouseScroll(float vScroll, float hScroll) {
         synchronized (mouseLock) {
-            if (uinputMouseFd >= 0) {
+            int fd = ensureMouseFdLocked();
+            if (fd >= 0) {
                 int iv = Math.round(vScroll);
                 int ih = Math.round(hScroll);
                 if (iv != 0 || ih != 0) {
-                    UinputBridge.injectMouseScroll(uinputMouseFd, iv, ih);
-                    lastMouseActivityMs = SystemClock.uptimeMillis();
+                    boolean ok = UinputBridge.injectMouseScroll(fd, iv, ih);
+                    if (!ok) {
+                        fd = reopenMouseFdLocked();
+                        if (fd >= 0) {
+                            ok = UinputBridge.injectMouseScroll(fd, iv, ih);
+                        }
+                    }
+                    if (ok) {
+                        lastMouseActivityMs = SystemClock.uptimeMillis();
+                    }
                 }
             }
         }
@@ -437,16 +545,18 @@ public class ShizukuInputService extends IInputService.Stub {
         boolean prev = pointerCaptureActive;
         virtualMouseActive = capture;
         pointerCaptureActive = capture;
-        if (capture && uinputMouseFd < 0) {
-            int mouseFd = UinputBridge.openMouseDevice();
-            if (mouseFd >= 0) {
-                uinputMouseFd = mouseFd;
-                Log.i(TAG, "PointerCapture opened virtual mouse fd=" + mouseFd);
+        if (capture) {
+            int fd = ensureMouseFdLocked();
+            if (fd >= 0) {
+                boolean ok = UinputBridge.injectMouseKeepAlive(fd);
+                if (!ok) {
+                    fd = reopenMouseFdLocked();
+                    if (fd >= 0) {
+                        UinputBridge.injectMouseKeepAlive(fd);
+                    }
+                }
+                lastMouseActivityMs = SystemClock.uptimeMillis();
             }
-        }
-        if (capture && uinputMouseFd >= 0) {
-            UinputBridge.injectMouseKeepAlive(uinputMouseFd);
-            lastMouseActivityMs = SystemClock.uptimeMillis();
         }
         if (!capture) {
             pointerCaptureAcknowledged = false;
@@ -506,9 +616,18 @@ public class ShizukuInputService extends IInputService.Stub {
     @Override
     public void sendMouseKeepAlive() {
         synchronized (mouseLock) {
-            if (uinputMouseFd >= 0) {
-                UinputBridge.injectMouseKeepAlive(uinputMouseFd);
-                lastMouseActivityMs = SystemClock.uptimeMillis();
+            int fd = ensureMouseFdLocked();
+            if (fd >= 0) {
+                boolean ok = UinputBridge.injectMouseKeepAlive(fd);
+                if (!ok) {
+                    fd = reopenMouseFdLocked();
+                    if (fd >= 0) {
+                        ok = UinputBridge.injectMouseKeepAlive(fd);
+                    }
+                }
+                if (ok) {
+                    lastMouseActivityMs = SystemClock.uptimeMillis();
+                }
             }
         }
     }

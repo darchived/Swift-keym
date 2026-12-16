@@ -59,6 +59,15 @@ private data class ChangelogRelease(
 
 private val CHANGELOG_RELEASES = listOf(
     ChangelogRelease(
+        version = "v1.1.0-fixing03",
+        tag = "Latest Mouse Click Naming & Controller-to-KBM Fix",
+        items = listOf(
+            "[FIXES] Mouse Click (MB1) & Right Click (MB2) Labels: Renamed primary and secondary mouse bind labels across the Keycode table, Visual Bind Picker, Mouse diagram, and Side Editor from 'Mouse Left / Mouse Right' to 'Mouse Click (MB1)' and 'Right Click (MB2)' with automatic slot-0 name syncing.",
+            "[FIXES] Smooth Controller to Keyboard & Mouse Switching: Switching from a Controller preset back to any Keyboard & Mouse layout now resets held triggers/sticks, disables leftover Controller R-Pad and Gamepad Aim Look surfaces, restores Virtual Mouse Pad edit sizing, and keeps Shoot/Aim/HUD buttons responsive.",
+            "[FIXES] Hardened Virtual Mouse & Keyboard /dev/uinput Injection: Added lazy FD recovery and retry on stale mouse/keyboard FDs in ShizukuInputService and prevented failed writes from permanently locking mouseButtonState (MB1/MB2)."
+        )
+    ),
+    ChangelogRelease(
         version = "v1.1.0-fixing02",
         tag = "Latest Controller Shoot-While-Aiming & Input Conflict Fix",
         items = listOf(

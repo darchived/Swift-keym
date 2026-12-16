@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     fun `read app name and credits from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Swift KeyM", context.getString(R.string.app_name))
-        assertEquals("Swift KeyM 1.1.0-fixing02 • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
+        assertEquals("Swift KeyM 1.1.0-fixing03 • Created by St3rlight • Team StarDevs", context.getString(R.string.app_credits))
     }
 
     @Test
@@ -1115,6 +1115,100 @@ class ExampleRobolectricTest {
 
         assertFalse("Releasing Shoot must clear isGamepadRtDown", com.example.input.InputBridge.isGamepadRtDown)
         assertEquals("Releasing pass-thru drag must notify onPassThruAimEnd", 1, endCount)
+    }
+
+    @Test
+    fun `mouse bind labels use Mouse Click MB1 and Right Click MB2 consistently`() {
+        assertEquals("Mouse Click (MB1)", LwjglGlfwKeycode.getKeyName(LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI))
+        assertEquals("Right Click (MB2)", LwjglGlfwKeycode.getKeyName(LwjglGlfwKeycode.SPECIALBTN_MOUSESEC))
+        assertEquals(
+            "Mouse Click (MB1)",
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.labelForMouseZone(
+                LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI
+            )
+        )
+        assertEquals(
+            "Right Click (MB2)",
+            com.example.customcontrols.VisualBindPickerDialog.GamingMouseDiagramView.labelForMouseZone(
+                LwjglGlfwKeycode.SPECIALBTN_MOUSESEC
+            )
+        )
+    }
+
+    @Test
+    fun `switching from controller layout to kbm preset disables rpad and detects gamepad controls accurately`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        val controllerLayout = CustomControls().apply {
+            rPad = CustomControls.RPadConfig().apply {
+                enabled = true
+                sensitivity = 1.1f
+            }
+            mControlDataList.add(
+                ControlData("Fire", intArrayOf(LwjglGlfwKeycode.GAMEPAD_RT, 0, 0, 0), "0.8 * \${screen_width}", "0.6 * \${screen_height}", 64f, 64f)
+            )
+        }
+        ControlLayoutManager.applyRPadFromControls(context, controllerLayout)
+        assertTrue("Controller layout with R-Pad must enable R-Pad", ControlLayoutManager.isRPadEnabled(context))
+        assertTrue(ControlLayoutManager.hasAnyGamepadControls(controllerLayout))
+
+        val kbmPreset = ControlLayoutManager.createDefaultFpsPreset()
+        ControlLayoutManager.applyRPadFromControls(context, kbmPreset)
+        assertFalse("Switching to a KBM preset without R-Pad must disable R-Pad", ControlLayoutManager.isRPadEnabled(context))
+        assertFalse("KBM preset must not be detected as a gamepad layout", ControlLayoutManager.hasAnyGamepadControls(kbmPreset))
+    }
+
+    @Test
+    fun `mouse click and right click control buttons toggle InputBridge state and never wedge ShizukuInputService`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val layout = ControlLayout(context)
+        layout.setOverlayWindowMode(true)
+        layout.setWindowOverlayHost(object : ControlLayout.WindowOverlayHost {
+            override fun getOverlayScreenWidth(): Int = 1920
+            override fun getOverlayScreenHeight(): Int = 1080
+            override fun attachControlWindow(view: android.view.View, x: Int, y: Int, width: Int, height: Int, visible: Boolean) {}
+            override fun updateControlWindow(view: android.view.View, x: Int, y: Int, width: Int, height: Int, visible: Boolean) {}
+            override fun detachControlWindow(view: android.view.View) {}
+            override fun getControlWindowX(view: android.view.View): Int = 0
+            override fun getControlWindowY(view: android.view.View): Int = 0
+        })
+
+        val lmbBtn = com.example.customcontrols.ControlButton(
+            context,
+            layout,
+            ControlData("Mouse Click (MB1)", intArrayOf(LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI, 0, 0, 0), "0.8 * \${screen_width}", "0.6 * \${screen_height}", 70f, 70f)
+        )
+        lmbBtn.layout(0, 0, 80, 80)
+
+        val rmbBtn = com.example.customcontrols.ControlButton(
+            context,
+            layout,
+            ControlData("Right Click (MB2)", intArrayOf(LwjglGlfwKeycode.SPECIALBTN_MOUSESEC, 0, 0, 0), "0.9 * \${screen_width}", "0.4 * \${screen_height}", 70f, 70f)
+        )
+        rmbBtn.layout(0, 0, 80, 80)
+
+        val lDown = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, 40f, 40f, 0)
+        lmbBtn.onTouchEvent(lDown)
+        lDown.recycle()
+        assertTrue(com.example.input.InputBridge.isPrimaryMouseDown)
+
+        val rDown = MotionEvent.obtain(0L, 12L, MotionEvent.ACTION_DOWN, 40f, 40f, 0)
+        rmbBtn.onTouchEvent(rDown)
+        rDown.recycle()
+        assertTrue(com.example.input.InputBridge.isSecondaryMouseDown)
+
+        val lUp = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_UP, 40f, 40f, 0)
+        lmbBtn.onTouchEvent(lUp)
+        lUp.recycle()
+        val rUp = MotionEvent.obtain(0L, 32L, MotionEvent.ACTION_UP, 40f, 40f, 0)
+        rmbBtn.onTouchEvent(rUp)
+        rUp.recycle()
+        assertFalse(com.example.input.InputBridge.isPrimaryMouseDown)
+        assertFalse(com.example.input.InputBridge.isSecondaryMouseDown)
+
+        val svc = com.example.input.ShizukuInputService()
+        svc.injectMouseButton(MotionEvent.BUTTON_PRIMARY, true)
+        assertEquals("Unavailable uinput must not wedge mouseButtonState bitmask", 0, svc.mouseButtonState)
     }
 }
 

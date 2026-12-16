@@ -144,9 +144,13 @@ class OverlayService : Service() {
             isRPadActive: Boolean,
             isGamepadRtDown: Boolean,
             isGamepadLtDown: Boolean,
-            hasGamepadRightStickControl: Boolean
+            hasGamepadRightStickControl: Boolean,
+            isPrimaryMouseDown: Boolean = false
         ): Boolean {
             if (isMouseAimActive) return false
+            if (isPrimaryMouseDown && !isGamepadRtDown && !isGamepadAimActive && !isRPadActive) {
+                return false
+            }
             return isGamepadAimActive ||
                 isRPadActive ||
                 isGamepadRtDown ||
@@ -549,9 +553,7 @@ class OverlayService : Service() {
             }
             ACTION_RELOAD_LAYOUT -> {
                 val reloaded = ControlLayoutManager.loadActiveLayout(this)
-                ControlLayoutManager.applyRPadFromControls(this, reloaded)
-                controlLayout?.loadLayout(reloaded)
-                syncRPadFromPrefs()
+                applyLoadedPresetState(reloaded, reloadLayoutViews = true)
                 return START_STICKY
             }
             ACTION_UPDATE_SENSITIVITY -> {
@@ -597,9 +599,11 @@ class OverlayService : Service() {
         intent?.getStringExtra(EXTRA_PRESET_FILE)?.takeIf { it.isNotBlank() }?.let { presetFile ->
             ControlLayoutManager.setActiveLayoutName(this, presetFile)
             val presetLayout = ControlLayoutManager.loadActiveLayout(this)
-            ControlLayoutManager.applyRPadFromControls(this, presetLayout)
-            controlLayout?.loadLayout(presetLayout)
-            syncRPadFromPrefs()
+            if (controlLayout != null) {
+                applyLoadedPresetState(presetLayout, reloadLayoutViews = true)
+            } else {
+                ControlLayoutManager.applyRPadFromControls(this, presetLayout)
+            }
         }
         intent?.getStringExtra(EXTRA_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }?.let { pkg ->
             targetGamePackage = pkg
@@ -630,7 +634,7 @@ class OverlayService : Service() {
             setupLiveHudPill()
             // Layer 5 (Hardware Sensor): CODM-style Gyroscope controller
             setupGyroscopeController()
-            syncRPadFromPrefs()
+            applyLoadedPresetState(controlLayout?.layout, reloadLayoutViews = false)
         }
         startOrStopGameWatcher()
         updateLiveHudPill()
@@ -787,6 +791,12 @@ class OverlayService : Service() {
         val params = virtualMousePadParams ?: return
         val editMode = controlLayout?.isModifiable == true
         if (editMode && enabled && !isHudHidden) {
+            val padWidth = ControlUtils.dpToPx(this, 220f).toInt()
+            val padHeight = ControlUtils.dpToPx(this, 164f).toInt()
+            params.width = padWidth
+            params.height = padHeight
+            params.x = params.x.coerceIn(0, (screenWidthPx - padWidth).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (screenHeightPx - padHeight).coerceAtLeast(0))
             pad.isEditMode = true
             params.flags = BASE_WINDOW_FLAGS
             pad.visibility = View.VISIBLE
@@ -1563,19 +1573,53 @@ class OverlayService : Service() {
         ).show()
     }
 
+    private fun applyLoadedPresetState(
+        loaded: com.example.customcontrols.CustomControls?,
+        reloadLayoutViews: Boolean
+    ) {
+        InputBridge.resetAll()
+        MacroEngine.cancelAll()
+        controlLayout?.releaseAllActiveTouches()
+        aimZoneView?.resetPointer()
+        rPadView?.resetRightStickImmediate()
+        isFreeLookActive = false
+
+        ControlLayoutManager.applyRPadFromControls(this, loaded)
+        if (reloadLayoutViews && loaded != null) {
+            controlLayout?.loadLayout(loaded)
+        }
+
+        val hasGamepad = ControlLayoutManager.hasAnyGamepadControls(loaded)
+        if (!hasGamepad && isGamepadAimEnabled) {
+            setGamepadAimEnabled(false)
+        }
+        if (ControlLayoutManager.isRPadEnabled(this) && isAimEnabled) {
+            setAimEnabled(false)
+        }
+
+        syncRPadFromPrefs()
+        syncVirtualMousePadFromPrefs()
+        bringFloatingChromeToFront()
+        updateLiveHudPill()
+    }
+
     private fun setAimEnabled(enabled: Boolean) {
         isAimEnabled = enabled && !isHudHidden
         ControlLayoutManager.setVirtualMousePadEnabled(this, isAimEnabled)
-        if (isAimEnabled && isGamepadAimEnabled) {
-            isGamepadAimEnabled = false
-            gamepadAimToggleBtn?.let { styleChipToggleButton(it, false) }
-            InputBridge.sendGamepadStick(true, 0, 0)
+        if (isAimEnabled) {
+            if (isGamepadAimEnabled) {
+                isGamepadAimEnabled = false
+                gamepadAimToggleBtn?.let { styleChipToggleButton(it, false) }
+            }
+            if (ControlLayoutManager.isRPadEnabled(this)) {
+                ControlLayoutManager.setRPadEnabled(this, false)
+                syncRPadIntoActiveLayout()
+                syncRPadFromPrefs()
+            }
+            rPadView?.resetRightStickImmediate()
+            InputBridge.resetGamepad()
         }
-        if (isAimEnabled && ControlLayoutManager.isRPadEnabled(this)) {
-            ControlLayoutManager.setRPadEnabled(this, false)
-            syncRPadIntoActiveLayout()
-            syncRPadFromPrefs()
-        }
+        aimZoneView?.resetPointer()
         quickAimButton?.let { styleChipToggleButton(it, isAimEnabled) }
         virtualMouseToggleBtn?.let { styleChipToggleButton(it, isAimEnabled) }
         updateAimZoneWindowLayout()
@@ -1603,8 +1647,9 @@ class OverlayService : Service() {
             aimZoneView?.postPointerCapture(false)
         }
         if (!isGamepadAimEnabled) {
-            InputBridge.sendGamepadStick(true, 0, 0)
+            InputBridge.resetGamepad()
         }
+        aimZoneView?.resetPointer()
         gamepadAimToggleBtn?.let { styleChipToggleButton(it, isGamepadAimEnabled) }
         updateAimZoneWindowLayout()
         updateLiveHudPill()
@@ -1746,6 +1791,10 @@ class OverlayService : Service() {
                         }
                         syncRPadIntoActiveLayout()
                         syncRPadFromPrefs()
+                    }
+
+                    override fun onPresetLoaded(loaded: com.example.customcontrols.CustomControls) {
+                        applyLoadedPresetState(loaded, reloadLayoutViews = false)
                     }
                 }
             ).also { settingsDrawer = it }
@@ -2418,7 +2467,8 @@ class OverlayService : Service() {
                 isRPadActive = ControlLayoutManager.isRPadEnabled(context),
                 isGamepadRtDown = InputBridge.isGamepadRtDown,
                 isGamepadLtDown = InputBridge.isGamepadLtDown,
-                hasGamepadRightStickControl = hasGamepadRightStickControl()
+                hasGamepadRightStickControl = hasGamepadRightStickControl(),
+                isPrimaryMouseDown = InputBridge.isPrimaryMouseDown
             )
             if (routeToGamepad) {
                 val now = SystemClock.uptimeMillis()

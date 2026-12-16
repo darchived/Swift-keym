@@ -767,6 +767,7 @@ public class CogwheelMenuDialog {
             try {
                 CustomControls loaded = ControlLayoutManager.INSTANCE.loadLayoutByName(context, chosen);
                 ControlLayoutManager.INSTANCE.setActiveLayoutName(context, chosen);
+                ControlLayoutManager.INSTANCE.applyRPadFromControls(context, loaded);
                 controlLayout.loadLayout(loaded);
                 Toast.makeText(context, "Loaded " + profiles.get(which).getDisplayName(), Toast.LENGTH_SHORT).show();
             } catch (Throwable t) {

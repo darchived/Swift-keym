@@ -739,11 +739,42 @@ object ControlLayoutManager {
     }
 
     fun applyRPadFromControls(context: Context, controls: CustomControls?) {
-        val cfg = controls?.rPad ?: return
+        val cfg = controls?.rPad
+        if (cfg == null) {
+            setRPadEnabled(context, false)
+            return
+        }
         cfg.ensureValid()
         setRPadEnabled(context, cfg.enabled)
         setRPadSensitivity(context, cfg.sensitivity)
         setRPadGeometry(context, cfg.xPct, cfg.yPct, cfg.wDp, cfg.hDp)
+    }
+
+    fun hasAnyGamepadControls(controls: CustomControls?): Boolean {
+        if (controls == null) return false
+        if (controls.rPad?.enabled == true) return true
+        for (joy in controls.mJoystickDataList) {
+            if (joy.stickMode == ControlJoystickData.MODE_GAMEPAD_LEFT_STICK ||
+                joy.stickMode == ControlJoystickData.MODE_GAMEPAD_RIGHT_STICK
+            ) {
+                return true
+            }
+        }
+        for (btn in controls.mControlDataList) {
+            val codes = btn.keycodes ?: continue
+            for (kc in codes) {
+                if (com.example.input.LwjglGlfwKeycode.isGamepadCode(kc)) return true
+            }
+        }
+        for (drawer in controls.mDrawerDataList) {
+            for (btn in drawer.buttonProperties) {
+                val codes = btn.keycodes ?: continue
+                for (kc in codes) {
+                    if (com.example.input.LwjglGlfwKeycode.isGamepadCode(kc)) return true
+                }
+            }
+        }
+        return false
     }
 
     fun getGpRecoilMult(context: Context): Float =

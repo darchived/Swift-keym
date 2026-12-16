@@ -179,8 +179,8 @@ public final class LwjglGlfwKeycode {
 
     static {
         add(GLFW_KEY_UNKNOWN, 0, "None");
-        add(SPECIALBTN_MOUSEPRI, -1, "Mouse Left (MB1)");
-        add(SPECIALBTN_MOUSESEC, -1, "Mouse Right (MB2)");
+        add(SPECIALBTN_MOUSEPRI, -1, "Mouse Click (MB1)");
+        add(SPECIALBTN_MOUSESEC, -1, "Right Click (MB2)");
         add(SPECIALBTN_MOUSEMID, -1, "Mouse Middle (MB3)");
         add(SPECIALBTN_MOUSEFWD, -1, "Mouse Forward (MB4)");
         add(SPECIALBTN_MOUSEBACK, -1, "Mouse Back (MB5)");

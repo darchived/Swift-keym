@@ -75,6 +75,7 @@ class FloatingSettingsDrawerView(
         fun isGamepadAimEnabled(): Boolean = false
         fun onSetGamepadAimEnabled(enabled: Boolean) {}
         fun onRPadSettingsChanged() {}
+        fun onPresetLoaded(loaded: CustomControls) {}
     }
 
     fun refreshRecoilSlotUi() {
@@ -1250,6 +1251,7 @@ class FloatingSettingsDrawerView(
                         val loaded = ControlLayoutManager.loadLayoutByName(context, info.fileName)
                         ControlLayoutManager.setActiveLayoutName(context, info.fileName)
                         controlLayout.loadLayout(loaded)
+                        callbacks.onPresetLoaded(loaded)
                         Toast.makeText(context, "Loaded ${info.displayName}", Toast.LENGTH_SHORT).show()
                         dismiss()
                     } catch (_: Throwable) {
@@ -1305,6 +1307,7 @@ class FloatingSettingsDrawerView(
                     val preset: CustomControls = factory()
                     ControlLayoutManager.saveLayoutAs(context, fileName, preset)
                     controlLayout.loadLayout(preset)
+                    callbacks.onPresetLoaded(preset)
                     Toast.makeText(context, "Loaded $title", Toast.LENGTH_SHORT).show()
                     dismiss()
                 }

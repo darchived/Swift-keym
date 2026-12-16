@@ -608,7 +608,7 @@ public class VisualBindPickerDialog {
         rightCol.setOrientation(LinearLayout.VERTICAL);
 
         KeyCap[] quickMouseTiles = new KeyCap[]{
-                new KeyCap("Left Click (MB1)", LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI, 1f),
+                new KeyCap("Mouse Click (MB1)", LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI, 1f),
                 new KeyCap("Right Click (MB2)", LwjglGlfwKeycode.SPECIALBTN_MOUSESEC, 1f),
                 new KeyCap("Middle Click (MB3)", LwjglGlfwKeycode.SPECIALBTN_MOUSEMID, 1f),
                 new KeyCap("Scroll Up", LwjglGlfwKeycode.SPECIALBTN_SCROLLUP, 1f),
@@ -799,7 +799,7 @@ public class VisualBindPickerDialog {
 
         public static String labelForMouseZone(int code) {
             switch (code) {
-                case LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI: return "Left Click (MB1)";
+                case LwjglGlfwKeycode.SPECIALBTN_MOUSEPRI: return "Mouse Click (MB1)";
                 case LwjglGlfwKeycode.SPECIALBTN_MOUSESEC: return "Right Click (MB2)";
                 case LwjglGlfwKeycode.SPECIALBTN_MOUSEMID: return "Middle Click (MB3)";
                 case LwjglGlfwKeycode.SPECIALBTN_SCROLLUP: return "Scroll Up";
@@ -880,7 +880,7 @@ public class VisualBindPickerDialog {
 
             // LMB / RMB labels
             canvas.drawText("MB1", (lmbRect.left + scrollUpRect.left) * 0.5f, lmbRect.centerY() - 2f, textPaint);
-            canvas.drawText("LEFT", (lmbRect.left + scrollUpRect.left) * 0.5f, lmbRect.centerY() + 14f, subTextPaint);
+            canvas.drawText("CLICK", (lmbRect.left + scrollUpRect.left) * 0.5f, lmbRect.centerY() + 14f, subTextPaint);
             canvas.drawText("MB2", (scrollUpRect.right + rmbRect.right) * 0.5f, rmbRect.centerY() - 2f, textPaint);
             canvas.drawText("RIGHT", (scrollUpRect.right + rmbRect.right) * 0.5f, rmbRect.centerY() + 14f, subTextPaint);
 

@@ -162,11 +162,11 @@ public class EditControlSideDialog {
                 int slotA = rowIdx * 2;
                 int slotB = slotA + 1;
 
-                Button btnA = createSlotButton(data, slotA);
+                Button btnA = createSlotButton(data, slotA, nameInput);
                 TextView plusTv = new TextView(context);
                 plusTv.setText(" + ");
                 plusTv.setTextColor(0xFFA8A8A8);
-                Button btnB = createSlotButton(data, slotB);
+                Button btnB = createSlotButton(data, slotB, nameInput);
 
                 btnA.setLayoutParams(new LinearLayout.LayoutParams(0, (int) ControlUtils.dpToPx(context, 38f), 1f));
                 btnB.setLayoutParams(new LinearLayout.LayoutParams(0, (int) ControlUtils.dpToPx(context, 38f), 1f));
@@ -584,7 +584,28 @@ public class EditControlSideDialog {
         windowHost.setContentView(outer, maxW, maxH, Gravity.END | Gravity.CENTER_VERTICAL, true);
     }
 
-    private Button createSlotButton(ControlData data, int slotIdx) {
+    private static boolean isAutoBindLabel(String currentName, int prevCode) {
+        if (currentName == null) return true;
+        String trimmed = currentName.trim();
+        if (trimmed.isEmpty() || trimmed.equals("New") || trimmed.equals("Key") || trimmed.equals("Sub")) {
+            return true;
+        }
+        String prevAuto = LwjglGlfwKeycode.getKeyName(prevCode);
+        if (prevAuto != null && trimmed.equalsIgnoreCase(prevAuto.trim())) {
+            return true;
+        }
+        return trimmed.equalsIgnoreCase("Mouse Left (MB1)")
+                || trimmed.equalsIgnoreCase("Mouse Right (MB2)")
+                || trimmed.equalsIgnoreCase("Left Click (MB1)")
+                || trimmed.equalsIgnoreCase("Right Click (MB2)")
+                || trimmed.equalsIgnoreCase("Mouse Click (MB1)")
+                || trimmed.equalsIgnoreCase("Mouse Left")
+                || trimmed.equalsIgnoreCase("Mouse Right")
+                || trimmed.equalsIgnoreCase("Left Click")
+                || trimmed.equalsIgnoreCase("Right Click");
+    }
+
+    private Button createSlotButton(ControlData data, int slotIdx, EditText nameInput) {
         Button slotBtn = new Button(context);
         slotBtn.setAllCaps(false);
         slotBtn.setTextSize(11f);
@@ -593,6 +614,7 @@ public class EditControlSideDialog {
         int code = data.keycodes[slotIdx];
         slotBtn.setText(code == 0 ? "UNKNOWN" : LwjglGlfwKeycode.getKeyName(code).toUpperCase(Locale.US));
         slotBtn.setOnClickListener(v -> {
+            int previousCode = data.keycodes[slotIdx];
             new VisualBindPickerDialog(context, isOverlayWindow, parentLayout, (selectedCode, label) -> {
                 if (LwjglGlfwKeycode.isWidgetSpawnCode(selectedCode)
                         && selectedCode != LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED) {
@@ -606,8 +628,12 @@ public class EditControlSideDialog {
                 data.keycodes[slotIdx] = selectedCode;
                 data.isIntegratedDpad = (selectedCode == LwjglGlfwKeycode.GAMEPAD_DPAD_INTEGRATED);
                 slotBtn.setText(selectedCode == 0 ? "UNKNOWN" : label.toUpperCase(Locale.US));
-                if (slotIdx == 0 && (data.name == null || data.name.equals("New") || data.name.equals("Key") || data.name.equals("Sub"))) {
-                    data.name = selectedCode == 0 ? "New" : label;
+                if (slotIdx == 0 && isAutoBindLabel(data.name, previousCode)) {
+                    String nextName = selectedCode == 0 ? "New" : label;
+                    data.name = nextName;
+                    if (nameInput != null && !nextName.equals(nameInput.getText().toString())) {
+                        nameInput.setText(nextName);
+                    }
                 }
                 target.updateProperties();
                 parentLayout.notifyLayoutModified();
